@@ -139,6 +139,8 @@ fn selftest() -> bool {
     check("cursor", true, format!("{}, {}", p.x, p.y));
     check("sha256", update::sha256_hex(b"abc").is_some(), String::new());
     check("config", true, config::path().display().to_string());
+    let probe = update::probe();
+    check("update channel", probe.is_ok(), probe.unwrap_or_else(|e| e));
     drop(mag);
     ok
 }

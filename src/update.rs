@@ -162,14 +162,14 @@ pub fn exe_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// Si hay una version nueva, la baja, la verifica y la deja lista al lado del exe.
-fn check_and_stage() -> Result<Option<Staged>, String> {
+fn fetch_latest() -> Result<Latest, String> {
     let url = format!("https://github.com/{REPO}/releases/latest/download/latest.json");
     let body = get(&url, 64 * 1024)?;
-    let latest = parse_latest(&String::from_utf8_lossy(&body)).ok_or("latest.json invalido")?;
-    if !is_newer(&latest.version, CURRENT) {
-        return Ok(None);
-    }
+    parse_latest(&String::from_utf8_lossy(&body)).ok_or_else(|| "latest.json invalido".into())
+}
+
+/// Baja el exe de un Release y comprueba que sea del repo, un .exe y con el SHA-256 anunciado.
+fn fetch_exe(latest: &Latest) -> Result<Vec<u8>, String> {
     let allowed = format!("https://github.com/{REPO}/releases/download/");
     if !latest.url.starts_with(&allowed) {
         return Err(format!("url fuera del repo: {}", latest.url));
@@ -181,6 +181,23 @@ fn check_and_stage() -> Result<Option<Staged>, String> {
     if sha256_hex(&exe).as_deref() != Some(latest.sha256.as_str()) {
         return Err("el SHA-256 no coincide".into());
     }
+    Ok(exe)
+}
+
+/// Para el --selftest: el canal de actualizaciones de punta a punta, sin instalar nada.
+pub fn probe() -> Result<String, String> {
+    let latest = fetch_latest()?;
+    let exe = fetch_exe(&latest)?;
+    Ok(format!("latest {} ({} KB, SHA-256 ok)", latest.version, exe.len() / 1024))
+}
+
+/// Si hay una version nueva, la baja, la verifica y la deja lista al lado del exe.
+fn check_and_stage() -> Result<Option<Staged>, String> {
+    let latest = fetch_latest()?;
+    if !is_newer(&latest.version, CURRENT) {
+        return Ok(None);
+    }
+    let exe = fetch_exe(&latest)?;
     let path = exe_path().ok_or("no se sabe donde esta el exe")?.with_extension("exe.new");
     std::fs::write(&path, &exe).map_err(|e| format!("no se pudo escribir {}: {e}", path.display()))?;
     Ok(Some(Staged { version: latest.version, path }))
