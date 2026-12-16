@@ -1,0 +1,473 @@
+// El estado de Zoomer y lo que pasa en cada tick: la sesion de zoom (empieza con el atajo + rueda,
+// termina al soltar el atajo), la inercia, la linterna, el modo congelar, el menu de la bandeja y
+// las actualizaciones.
+//
+// Vive en el hilo principal. Nunca se queda prestado mientras corre un bucle modal (menu, cuadros
+// de mensaje): los hooks y los ticks siguen llegando en ese momento.
+
+use crate::config::{self, Combo, Config, Speed, FLASHLIGHT_SIZES, MAX_ZOOMS};
+use crate::input::{self, combo_held, Cmd, SHARED};
+use crate::mag::Mag;
+use crate::overlay::{Freeze, IRect, Shade};
+use crate::update::{self, Staged};
+use crate::view::{ease_out, next_scale, Rect, View};
+use crate::{autostart, ticker, tray};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostQuitMessage};
+
+/// Que tan rapido la escala alcanza la pedida (1/s): la "inercia" del zoom de boomer.
+const ZOOM_RATE: f64 = 18.0;
+/// Friccion del deslizamiento despues de arrastrar (boomer: drag_friction = 6).
+const GLIDE_FRICTION: f64 = 6.0;
+/// Por debajo de esta velocidad en pantalla (px/s) el deslizamiento se corta (boomer: 15).
+const GLIDE_MIN: f64 = 15.0;
+/// Duracion de la vuelta a 1x al soltar.
+const OUT_SECS: f64 = 0.15;
+/// Velocidad del fundido de la linterna (boomer: 6 por segundo).
+const FLASH_FADE: f64 = 6.0;
+/// Margen de "Follow cursor at edges", en pixeles de pantalla.
+const FOLLOW_MARGIN: f64 = 24.0;
+
+/// Lo que el menu pide hacer fuera del prestamo del estado (bucles modales).
+pub enum Action {
+    None,
+    Message(String, String),
+}
+
+pub struct App {
+    hwnd: HWND,
+    pub cfg: Config,
+    cfg_mtime: Option<SystemTime>,
+    pub mag: Mag,
+    pub paused: bool,
+    view: View,
+    target: f64,
+    monitor: Rect,
+    mon_i: IRect,
+    session: bool,
+    /// Vuelta animada a 1x: desde que vista y cuanto avanzo (0..1).
+    ending: Option<(View, f64)>,
+    pinned: bool,
+    vel: (f64, f64),
+    last: Instant,
+    flash_on: bool,
+    flash_alpha: f64,
+    flash_radius: f64,
+    shade: Shade,
+    freeze: Freeze,
+    pending_update: Option<Box<Staged>>,
+    pub relaunch: Option<PathBuf>,
+    pub update_tx: Option<Sender<()>>,
+    pub auto_update: Arc<AtomicBool>,
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
+
+/// Monitor bajo el punto y su frecuencia de refresco.
+fn monitor_at(p: POINT) -> (IRect, u32) {
+    unsafe {
+        let hmon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(hmon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO);
+        let r = mi.monitorInfo.rcMonitor;
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let hz = if EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool()
+            && dm.dmDisplayFrequency > 1
+        {
+            dm.dmDisplayFrequency
+        } else {
+            60
+        };
+        (IRect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, hz)
+    }
+}
+
+fn to_rect(r: IRect) -> Rect {
+    Rect { left: r.left as f64, top: r.top as f64, right: r.right as f64, bottom: r.bottom as f64 }
+}
+
+impl App {
+    pub fn new(hwnd: HWND, cfg: Config) -> App {
+        let auto_update = Arc::new(AtomicBool::new(cfg.auto_update));
+        let (mon_i, _) = monitor_at(cursor());
+        let app = App {
+            hwnd,
+            flash_radius: cfg.flashlight_radius as f64,
+            cfg,
+            cfg_mtime: config::modified(),
+            mag: Mag::new(),
+            paused: false,
+            view: View::IDENTITY,
+            target: 1.0,
+            monitor: to_rect(mon_i),
+            mon_i,
+            session: false,
+            ending: None,
+            pinned: false,
+            vel: (0.0, 0.0),
+            last: Instant::now(),
+            flash_on: false,
+            flash_alpha: 0.0,
+            shade: Shade::new(),
+            freeze: Freeze::new(),
+            pending_update: None,
+            relaunch: None,
+            update_tx: None,
+            auto_update,
+        };
+        app.apply_config();
+        app
+    }
+
+    /// Pasa la config a las partes que no la leen solas.
+    fn apply_config(&self) {
+        self.mag.set_smoothing(self.cfg.smooth);
+        self.auto_update.store(self.cfg.auto_update, Ordering::Relaxed);
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            s.combo = self.cfg.combo;
+            s.pin_key = self.cfg.pin_key;
+            s.paused = self.paused;
+        });
+    }
+
+    /// Si el archivo se edito a mano desde la ultima vez, lo relee.
+    fn reload_if_changed(&mut self) {
+        let m = config::modified();
+        if m.is_some() && m != self.cfg_mtime {
+            self.cfg_mtime = m;
+            let (c, _) = config::load();
+            if c.flashlight_radius != self.cfg.flashlight_radius {
+                self.flash_radius = c.flashlight_radius as f64;
+            }
+            self.cfg = c;
+            self.apply_config();
+        }
+    }
+
+    fn save_config(&mut self) {
+        config::save(&self.cfg);
+        self.cfg_mtime = config::modified();
+        self.apply_config();
+    }
+
+    // ---- Sesion de zoom ----
+
+    /// Llego rueda o arrastre desde los hooks.
+    pub fn on_input(&mut self) {
+        let wheel = SHARED.with(|s| s.borrow().wheel);
+        if !self.session && wheel != 0 {
+            self.start_session();
+        }
+        if self.session {
+            ticker::set_active(true);
+        }
+    }
+
+    fn start_session(&mut self) {
+        let from_rest = self.ending.is_none() && self.view == View::IDENTITY;
+        if from_rest {
+            self.reload_if_changed();
+            let (m, hz) = monitor_at(cursor());
+            self.mon_i = m;
+            self.monitor = to_rect(m);
+            ticker::set_hz(hz);
+            // La captura se saca antes del primer zoom, tal como se ve la pantalla ahora.
+            if self.cfg.freeze {
+                self.freeze.show(m);
+                self.shade.raise();
+            }
+        }
+        self.ending = None;
+        self.session = true;
+        self.pinned = false;
+        self.target = self.view.scale;
+        self.vel = (0.0, 0.0);
+        self.last = Instant::now();
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            s.session = true;
+            s.pinned = false;
+        });
+        input::send_mask_key();
+        ticker::set_active(true);
+    }
+
+    fn end(&mut self) {
+        if !self.session {
+            return;
+        }
+        self.session = false;
+        self.pinned = false;
+        self.flash_on = false;
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            s.session = false;
+            s.pinned = false;
+            s.dragging = false;
+            s.wheel = 0;
+            s.pan = (0, 0);
+        });
+        if self.cfg.animate_out && self.view != View::IDENTITY {
+            self.ending = Some((self.view, 0.0));
+            ticker::set_active(true);
+        } else {
+            self.finish();
+        }
+    }
+
+    fn finish(&mut self) {
+        self.ending = None;
+        self.view = View::IDENTITY;
+        self.mag.reset();
+        self.freeze.hide();
+        if let Some(s) = self.pending_update.take() {
+            self.apply_update(s);
+        }
+    }
+
+    pub fn on_release(&mut self) {
+        if self.session && !self.pinned {
+            self.end();
+        }
+    }
+
+    pub fn on_key(&mut self, cmd: Cmd) {
+        if !self.session {
+            return;
+        }
+        match cmd {
+            Cmd::Flashlight => self.flash_on = !self.flash_on,
+            Cmd::Bigger => self.flash_radius = (self.flash_radius * 1.15).min(1500.0),
+            Cmd::Smaller => self.flash_radius = (self.flash_radius / 1.15).max(30.0),
+            Cmd::Pin => {
+                if self.cfg.pin_key {
+                    self.pinned = !self.pinned;
+                    SHARED.with(|s| s.borrow_mut().pinned = self.pinned);
+                    if !self.pinned && !combo_held(self.cfg.combo) {
+                        self.end();
+                    }
+                }
+            }
+            Cmd::End => self.end(),
+        }
+        ticker::set_active(true);
+    }
+
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64().clamp(0.0, 0.05);
+        self.last = now;
+        let (wheel, pan, dragging) = SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            let r = (s.wheel, s.pan, s.dragging);
+            s.wheel = 0;
+            s.pan = (0, 0);
+            r
+        });
+        let p = cursor();
+        let (cx, cy) = (p.x as f64, p.y as f64);
+
+        // Red de seguridad: si se perdio el "soltar" del atajo, igual termina.
+        if self.session && !self.pinned && !combo_held(self.cfg.combo) {
+            self.end();
+        }
+
+        if self.session {
+            let c = &self.cfg;
+            if wheel != 0 {
+                self.target = next_scale(
+                    self.target,
+                    wheel as f64 / 120.0,
+                    c.even_zoom,
+                    c.speed.add(),
+                    c.speed.mul(),
+                    c.max_zoom as f64,
+                );
+            }
+            let s0 = self.view.scale;
+            let mut s = s0 + (self.target - s0) * (1.0 - (-ZOOM_RATE * dt).exp());
+            if (self.target - s).abs() < 0.002 {
+                s = self.target;
+            }
+            if s != s0 {
+                self.view.zoom_at(s, cx, cy);
+            }
+            let s = self.view.scale;
+
+            // Arrastre: el contenido sigue a la mano (el cursor real queda quieto).
+            let mut inst = (0.0, 0.0);
+            if pan != (0, 0) {
+                let (dx, dy) = (-(pan.0 as f64) / s, -(pan.1 as f64) / s);
+                self.view.x += dx;
+                self.view.y += dy;
+                if dt > 0.0 {
+                    inst = (dx / dt, dy / dt);
+                }
+            }
+            if dragging {
+                self.vel = (self.vel.0 * 0.5 + inst.0 * 0.5, self.vel.1 * 0.5 + inst.1 * 0.5);
+            } else if c.glide && self.vel.0.hypot(self.vel.1) * s > GLIDE_MIN {
+                self.view.x += self.vel.0 * dt;
+                self.view.y += self.vel.1 * dt;
+                let k = (-GLIDE_FRICTION * dt).exp();
+                self.vel = (self.vel.0 * k, self.vel.1 * k);
+            } else {
+                self.vel = (0.0, 0.0);
+            }
+
+            // Al arrastrar el cursor no sale del monitor (como en boomer, donde lo frena el borde).
+            if dragging {
+                self.view.follow(cx, cy, self.monitor, 0.0);
+            } else if c.follow_edges {
+                self.view.follow(cx, cy, self.monitor, FOLLOW_MARGIN);
+            }
+            let (hx, hy) = self.view.clamp(self.monitor);
+            if hx {
+                self.vel.0 = 0.0;
+            }
+            if hy {
+                self.vel.1 = 0.0;
+            }
+        } else if let Some((from, t)) = self.ending {
+            let t = t + dt / OUT_SECS;
+            if t >= 1.0 {
+                self.finish();
+            } else {
+                self.view = View::lerp(from, View::IDENTITY, ease_out(t));
+                self.ending = Some((from, t));
+            }
+        }
+
+        self.mag.set(&self.view);
+
+        let goal = if self.flash_on { self.cfg.flashlight_darkness } else { 0.0 };
+        let step = FLASH_FADE * dt;
+        self.flash_alpha = if goal > self.flash_alpha {
+            (self.flash_alpha + step).min(goal)
+        } else {
+            (self.flash_alpha - step).max(goal)
+        };
+        let r = (self.flash_radius / self.view.scale).round() as i32;
+        self.shade.update(self.mon_i, (self.flash_alpha * 255.0) as u8, p.x, p.y, r);
+
+        ticker::set_active(self.session || self.ending.is_some() || self.flash_alpha > 0.0);
+    }
+
+    // ---- Menu de la bandeja ----
+
+    pub fn set_paused(&mut self, on: bool) {
+        self.paused = on;
+        self.apply_config();
+        let tip = if on { "Zoomer (paused)".to_string() } else { format!("Zoomer {}", update::CURRENT) };
+        tray::set_tip(self.hwnd, &tip);
+    }
+
+    pub fn command(&mut self, id: u32) -> Action {
+        let c = &mut self.cfg;
+        let idx = |base: u32, len: usize| (id >= base && id < base + len as u32).then(|| (id - base) as usize);
+        if let Some(i) = idx(tray::ID_COMBO, Combo::ALL.len()) {
+            c.combo = Combo::ALL[i];
+        } else if let Some(i) = idx(tray::ID_SPEED, Speed::ALL.len()) {
+            c.speed = Speed::ALL[i];
+        } else if let Some(i) = idx(tray::ID_MAX, MAX_ZOOMS.len()) {
+            c.max_zoom = MAX_ZOOMS[i];
+        } else if let Some(i) = idx(tray::ID_FLASH, FLASHLIGHT_SIZES.len()) {
+            c.flashlight_radius = FLASHLIGHT_SIZES[i].0;
+            self.flash_radius = c.flashlight_radius as f64;
+        } else {
+            match id {
+                tray::ID_PAUSE => {
+                    let on = !self.paused;
+                    self.set_paused(on);
+                    return Action::None;
+                }
+                tray::ID_EVEN => c.even_zoom = !c.even_zoom,
+                tray::ID_SMOOTH => c.smooth = !c.smooth,
+                tray::ID_GLIDE => c.glide = !c.glide,
+                tray::ID_ANIMATE => c.animate_out = !c.animate_out,
+                tray::ID_FOLLOW => c.follow_edges = !c.follow_edges,
+                tray::ID_PIN => c.pin_key = !c.pin_key,
+                tray::ID_FREEZE => c.freeze = !c.freeze,
+                tray::ID_AUTOSTART => {
+                    c.start_with_windows = !c.start_with_windows;
+                    autostart::set(c.start_with_windows);
+                }
+                tray::ID_AUTOUPDATE => c.auto_update = !c.auto_update,
+                tray::ID_CHECK => {
+                    if let Some(tx) = &self.update_tx {
+                        let _ = tx.send(());
+                    }
+                    return Action::None;
+                }
+                tray::ID_CONFIG => {
+                    self.save_config();
+                    tray::open_file(&config::path());
+                    return Action::None;
+                }
+                tray::ID_HELP => {
+                    return Action::Message("Zoomer controls".into(), tray::controls_text(&self.cfg));
+                }
+                tray::ID_EXIT => {
+                    unsafe { PostQuitMessage(0) };
+                    return Action::None;
+                }
+                _ => return Action::None,
+            }
+        }
+        self.save_config();
+        Action::None
+    }
+
+    // ---- Actualizaciones ----
+
+    pub fn on_update(&mut self, kind: usize, staged: Option<Box<Staged>>) {
+        match kind {
+            update::UP_TO_DATE => tray::notify(
+                self.hwnd,
+                "Zoomer is up to date",
+                &format!("You have the latest version, {}.", update::CURRENT),
+            ),
+            update::FAILED => tray::notify(
+                self.hwnd,
+                "Could not check for updates",
+                "Details are in zoomer.log, in %APPDATA%\\Zoomer.",
+            ),
+            update::STAGED => {
+                if let Some(s) = staged {
+                    if self.session || self.ending.is_some() {
+                        self.pending_update = Some(s);
+                    } else {
+                        self.apply_update(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_update(&mut self, s: Box<Staged>) {
+        match update::swap(&s) {
+            Ok(exe) => {
+                crate::log::write(&format!("actualizando a {}", s.version));
+                self.relaunch = Some(exe);
+                unsafe { PostQuitMessage(0) };
+            }
+            Err(e) => crate::log::write(&format!("no se pudo instalar {}: {e}", s.version)),
+        }
+    }
+}

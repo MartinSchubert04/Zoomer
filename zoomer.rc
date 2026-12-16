@@ -1,0 +1,4 @@
+// Recursos de Windows: icono (id 1, el de la bandeja y el del .exe) y manifest.
+#define RT_MANIFEST 24
+1 ICON "assets/zoomer.ico"
+1 RT_MANIFEST "zoomer.manifest"
