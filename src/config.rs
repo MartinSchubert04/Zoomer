@@ -10,16 +10,19 @@ use std::time::SystemTime;
 /// Teclas que se mantienen para hacer zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combo {
+    /// Por defecto: con las tres casi no choca con ningun atajo de otra app.
+    CtrlShiftAlt,
     CtrlShift,
     CtrlAlt,
     CtrlWin,
 }
 
 impl Combo {
-    pub const ALL: [Combo; 3] = [Combo::CtrlShift, Combo::CtrlAlt, Combo::CtrlWin];
+    pub const ALL: [Combo; 4] = [Combo::CtrlShiftAlt, Combo::CtrlShift, Combo::CtrlAlt, Combo::CtrlWin];
 
     pub fn key(self) -> &'static str {
         match self {
+            Combo::CtrlShiftAlt => "ctrl+shift+alt",
             Combo::CtrlShift => "ctrl+shift",
             Combo::CtrlAlt => "ctrl+alt",
             Combo::CtrlWin => "ctrl+win",
@@ -28,6 +31,7 @@ impl Combo {
 
     pub fn label(self) -> &'static str {
         match self {
+            Combo::CtrlShiftAlt => "Ctrl+Shift+Alt",
             Combo::CtrlShift => "Ctrl+Shift",
             Combo::CtrlAlt => "Ctrl+Alt",
             Combo::CtrlWin => "Ctrl+Win",
@@ -116,7 +120,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            combo: Combo::CtrlShift,
+            combo: Combo::CtrlShiftAlt,
             speed: Speed::Normal,
             max_zoom: 16,
             flashlight_radius: 200,
@@ -182,7 +186,7 @@ impl Config {
         format!(
             "# Zoomer settings. The tray menu rewrites this file; hand edits are picked up on the next zoom.\n\
              \n\
-             # Keys to hold while scrolling: ctrl+shift, ctrl+alt or ctrl+win\n\
+             # Keys to hold while scrolling: ctrl+shift+alt, ctrl+shift, ctrl+alt or ctrl+win\n\
              shortcut = {}\n\
              # slow, normal or fast\n\
              zoom_speed = {}\n\
@@ -285,5 +289,7 @@ mod tests {
         let c = Config::parse("  # comment\n SHORTCUT=Ctrl + Win \nsmooth_pixels=on\n; other comment\n");
         assert_eq!(c.combo, Combo::CtrlWin);
         assert!(c.smooth);
+        assert_eq!(Config::parse("shortcut = Ctrl+Shift+Alt").combo, Combo::CtrlShiftAlt);
+        assert_eq!(Config::parse("shortcut = ctrl+shift").combo, Combo::CtrlShift);
     }
 }

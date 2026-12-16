@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Zoomer: live screen zoom for Windows, inspired by [boomer](https://github.com/tsoding/boomer). Hold
-Ctrl+Shift and scroll to zoom the real screen; let go and it returns to 1x. A tray app in Rust on raw
+Ctrl+Shift+Alt and scroll to zoom the real screen; let go and it returns to 1x. A tray app in Rust on raw
 Win32 (`windows` crate, no UI framework), with the zoom done by Windows' Magnification API.
 
 ## Where each decision lives

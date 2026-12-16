@@ -63,7 +63,7 @@ pub struct Shared {
 thread_local! {
     pub static SHARED: RefCell<Shared> = RefCell::new(Shared {
         hwnd: 0,
-        combo: Combo::CtrlShift,
+        combo: Combo::CtrlShiftAlt,
         paused: false,
         pin_key: false,
         session: false,
@@ -83,10 +83,11 @@ fn down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 }
 }
 
-/// Las dos teclas del atajo estan apretadas (cualquiera de los dos lados).
+/// Todas las teclas del atajo estan apretadas (cualquiera de los dos lados).
 pub fn combo_held(c: Combo) -> bool {
     let ctrl = down(VK_CONTROL);
     ctrl && match c {
+        Combo::CtrlShiftAlt => down(VK_SHIFT) && down(VK_MENU),
         Combo::CtrlShift => down(VK_SHIFT),
         Combo::CtrlAlt => down(VK_MENU),
         Combo::CtrlWin => down(VK_LWIN) || down(VK_RWIN),
@@ -96,6 +97,7 @@ pub fn combo_held(c: Combo) -> bool {
 /// Si `vk` es una tecla del atajo, la otra del mismo tipo (para saber si soltar `vk` lo suelta).
 fn combo_partner(c: Combo, vk: VIRTUAL_KEY) -> Option<VIRTUAL_KEY> {
     let pairs: &[(VIRTUAL_KEY, VIRTUAL_KEY)] = match c {
+        Combo::CtrlShiftAlt => &[(VK_LCONTROL, VK_RCONTROL), (VK_LSHIFT, VK_RSHIFT), (VK_LMENU, VK_RMENU)],
         Combo::CtrlShift => &[(VK_LCONTROL, VK_RCONTROL), (VK_LSHIFT, VK_RSHIFT)],
         Combo::CtrlAlt => &[(VK_LCONTROL, VK_RCONTROL), (VK_LMENU, VK_RMENU)],
         Combo::CtrlWin => &[(VK_LCONTROL, VK_RCONTROL), (VK_LWIN, VK_RWIN)],
@@ -250,7 +252,7 @@ pub fn uninstall() {
 }
 
 /// Aprieta y suelta una tecla sin uso (0xE8, la misma que usa AutoHotkey). Asi, al soltar el atajo,
-/// Windows no lo toma como el cambio de idioma (Ctrl+Shift), ni abre el menu Inicio (Win) o la barra
+/// Windows no lo toma como el cambio de idioma (Ctrl+Shift o Alt+Shift), ni abre el menu Inicio (Win) o la barra
 /// de menu de la app (Alt): para ellos hubo otra tecla en el medio.
 pub fn send_mask_key() {
     let key = |flags| INPUT {

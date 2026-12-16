@@ -1,5 +1,5 @@
 // Zoomer: zoom de pantalla en vivo para Windows. Basado en boomer (tsoding), pero en vez de una
-// captura que se navega, mantenes Ctrl+Shift y la rueda amplia la pantalla real; al soltar vuelve.
+// captura que se navega, mantenes Ctrl+Shift+Alt y la rueda amplia la pantalla real; al soltar vuelve.
 //
 // Arranque: instancia unica, ventana oculta (recibe los mensajes de hooks, bandeja, ticks y
 // actualizaciones), hooks, icono en la bandeja y el hilo de actualizaciones. Ver app.rs.
