@@ -48,6 +48,10 @@ pub struct Shared {
     /// Hay una sesion de zoom (las teclas E, Z, Esc... se interceptan).
     pub session: bool,
     pub pinned: bool,
+    /// En esta sesion se pellizco el touchpad: termina al soltar todo el atajo (ver `held`).
+    pub pinched: bool,
+    /// Ctrl esta apretado segun el teclado, sin contar lo que simulen otros.
+    ctrl: bool,
     pub dragging: bool,
     /// Se comio el clic izquierdo: tambien hay que comerse su soltar, pase lo que pase.
     pub eat_lbutton_up: bool,
@@ -71,6 +75,8 @@ thread_local! {
         pin_key: false,
         session: false,
         pinned: false,
+        pinched: false,
+        ctrl: false,
         dragging: false,
         eat_lbutton_up: false,
         anchor: POINT::default(),
@@ -98,9 +104,18 @@ pub fn mods_down() -> Combo {
     Combo(SIDES.iter().filter(|s| down(s.1) || down(s.2) || down(s.3)).fold(0, |m, s| m | s.0))
 }
 
-/// Todas las teclas del atajo estan apretadas (cualquiera de los dos lados).
-pub fn combo_held(c: Combo) -> bool {
-    mods_down().0 & c.0 == c.0
+/// El atajo esta apretado: todas sus teclas, de cualquiera de los dos lados. Despues de un pellizco
+/// alcanza con que quede alguna: para hacer zoom varias veces hay que levantar los dedos, y Windows puede
+/// simular Ctrl + rueda con el mismo gesto y dejar Ctrl como suelto aunque siga apretado. Con el zoom
+/// fijado no, porque ahi se escribe normal.
+pub fn held(s: &Shared) -> bool {
+    still_held(mods_down(), s.combo, s.session && s.pinched && !s.pinned, s.ctrl)
+}
+
+fn still_held(down: Combo, c: Combo, pinched: bool, ctrl: bool) -> bool {
+    let on = down.0 & c.0;
+    // Si el atajo es solo Ctrl no queda otra tecla que mirar: vale lo que vio el hook de teclado.
+    on == c.0 || (pinched && (on != 0 || (c.0 == Combo::CTRL && ctrl)))
 }
 
 /// Si `vk` es una tecla del atajo, la otra del mismo tipo (para saber si soltar `vk` lo suelta).
@@ -144,12 +159,12 @@ fn on_mouse(s: &mut Shared, msg: u32, info: &MSLLHOOKSTRUCT) -> bool {
             true
         }
         _ if s.paused => false,
-        WM_MOUSEWHEEL if combo_held(s.combo) => {
+        WM_MOUSEWHEEL if held(s) => {
             s.wheel += (info.mouseData >> 16) as u16 as i16 as i32;
             post_input(s);
             true
         }
-        WM_LBUTTONDOWN if s.session && combo_held(s.combo) => {
+        WM_LBUTTONDOWN if s.session && held(s) => {
             s.dragging = true;
             s.eat_lbutton_up = true;
             s.anchor = info.pt;
@@ -165,12 +180,17 @@ fn on_key(s: &mut Shared, kb: &KBDLLHOOKSTRUCT) -> bool {
     if vk >= 256 {
         return false;
     }
-    if kb.flags.0 & LLKHF_UP.0 != 0 {
+    let up = kb.flags.0 & LLKHF_UP.0 != 0;
+    if matches!(VIRTUAL_KEY(vk as u16), VK_LCONTROL | VK_RCONTROL) {
+        s.ctrl = !up;
+    }
+    if up {
         if s.eaten[vk] {
             s.eaten[vk] = false;
             return true;
         }
-        if s.session && !s.pinned {
+        // Despues de un pellizco, de ver que se solto todo se ocupa el tick.
+        if s.session && !s.pinned && !s.pinched {
             if let Some(other) = combo_partner(s.combo, VIRTUAL_KEY(vk as u16)) {
                 if !down(other) {
                     post(s.hwnd, WM_Z_RELEASE, 0);
@@ -182,7 +202,7 @@ fn on_key(s: &mut Shared, kb: &KBDLLHOOKSTRUCT) -> bool {
     if s.paused || !s.session {
         return false;
     }
-    let held = combo_held(s.combo);
+    let held = held(s);
     let is = |i: usize| s.keys[i].matches(vk as u16);
     let cmd = if VIRTUAL_KEY(vk as u16) == VK_ESCAPE {
         // Sin el atajo: Ctrl+Shift+Esc es el Administrador de tareas y no se toca.
@@ -274,5 +294,35 @@ pub fn send_mask_key() {
     let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Combo = Combo(Combo::CTRL | Combo::SHIFT | Combo::ALT);
+
+    #[test]
+    fn wheel_zoom_needs_the_whole_shortcut() {
+        assert!(still_held(ALL, ALL, false, true));
+        assert!(!still_held(Combo(Combo::SHIFT | Combo::ALT), ALL, false, true));
+    }
+
+    #[test]
+    fn pinch_zoom_lasts_until_every_key_is_up() {
+        assert!(still_held(Combo(Combo::SHIFT | Combo::ALT), ALL, true, true));
+        assert!(still_held(Combo(Combo::ALT), ALL, true, false));
+        assert!(!still_held(Combo(0), ALL, true, false));
+        // Una tecla que no es del atajo no cuenta.
+        assert!(!still_held(Combo(Combo::WIN), ALL, true, false));
+    }
+
+    #[test]
+    fn ctrl_alone_trusts_the_keyboard_after_a_pinch() {
+        let ctrl = Combo(Combo::CTRL);
+        assert!(still_held(Combo(0), ctrl, true, true));
+        assert!(!still_held(Combo(0), ctrl, true, false));
+        assert!(!still_held(Combo(0), ctrl, false, true));
     }
 }

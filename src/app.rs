@@ -1,12 +1,13 @@
 // El estado de Zoomer y lo que pasa en cada tick: la sesion de zoom (empieza con el atajo + rueda o
-// pellizco en el touchpad, termina al soltar el atajo), la inercia, la linterna, el modo congelar,
-// los comandos de la ventana de ajustes y del menu de la bandeja, y las actualizaciones.
+// pellizco en el touchpad, termina al soltar el atajo: con la rueda cualquiera de sus teclas, despues de
+// un pellizco todas), la inercia, la linterna, el modo congelar, los comandos de la ventana de ajustes y
+// del menu de la bandeja, y las actualizaciones.
 //
 // Vive en el hilo principal. Nunca se queda prestado mientras corre un bucle modal (menu, cuadros
 // de mensaje): los hooks y los ticks siguen llegando en ese momento.
 
 use crate::config::{self, Combo, Config, Key, Speed, FLASHLIGHT_DARKNESS, FLASHLIGHT_SIZES, MAX_ZOOMS};
-use crate::input::{self, combo_held, Cmd, SHARED};
+use crate::input::{self, Cmd, SHARED};
 use crate::mag::Mag;
 use crate::overlay::{Freeze, IRect, Shade, Shield};
 use crate::touchpad::Touchpad;
@@ -96,6 +97,11 @@ pub struct App {
     pub relaunch: Option<PathBuf>,
     pub update_tx: Option<Sender<()>>,
     pub auto_update: Arc<AtomicBool>,
+}
+
+/// El atajo sigue apretado (ver input::held).
+fn held() -> bool {
+    SHARED.with(|s| input::held(&s.borrow()))
 }
 
 fn cursor() -> POINT {
@@ -231,7 +237,7 @@ impl App {
         // Arrastrando con el boton del touchpad suele haber un dedo apretando y otro moviendo: no es
         // un pellizco.
         let dragging = SHARED.with(|s| s.borrow().dragging);
-        if self.paused || dragging || !combo_held(self.cfg.combo) {
+        if self.paused || dragging || !held() {
             self.touch.reset();
             return;
         }
@@ -243,6 +249,9 @@ impl App {
             self.start_session();
         }
         if self.session {
+            if m.zoom != 1.0 {
+                SHARED.with(|s| s.borrow_mut().pinched = true);
+            }
             self.target = (self.target * m.zoom.powf(self.cfg.speed.pinch())).clamp(1.0, self.cfg.max_zoom as f64);
             let k = (self.monitor.right - self.monitor.left) / SLIDE_MM;
             self.touch_pan.0 += m.slide.0 * k;
@@ -280,6 +289,7 @@ impl App {
             let mut s = s.borrow_mut();
             s.session = true;
             s.pinned = false;
+            s.pinched = false;
         });
         input::send_mask_key();
         ticker::set_active(true);
@@ -296,6 +306,7 @@ impl App {
             let mut s = s.borrow_mut();
             s.session = false;
             s.pinned = false;
+            s.pinched = false;
             s.dragging = false;
             s.wheel = 0;
             s.pan = (0, 0);
@@ -340,7 +351,7 @@ impl App {
                 if self.cfg.pin_key {
                     self.pinned = !self.pinned;
                     SHARED.with(|s| s.borrow_mut().pinned = self.pinned);
-                    if !self.pinned && !combo_held(self.cfg.combo) {
+                    if !self.pinned && !held() {
                         self.end();
                     }
                 }
@@ -370,7 +381,7 @@ impl App {
         let (cx, cy) = (p.x as f64, p.y as f64);
 
         if self.shield.shown() {
-            if combo_held(self.cfg.combo) {
+            if held() {
                 self.shield.show(p.x, p.y);
             } else {
                 self.shield.hide();
@@ -378,8 +389,9 @@ impl App {
             }
         }
 
-        // Red de seguridad: si se perdio el "soltar" del atajo, igual termina.
-        if self.session && !self.pinned && !combo_held(self.cfg.combo) {
+        // Aca termina la sesion despues de un pellizco; con la rueda es la red de seguridad, por si se
+        // perdio el "soltar" del atajo.
+        if self.session && !self.pinned && !held() {
             self.end();
         }
         // Con el zoom sobre captura, llevar el cursor a otro monitor lo termina.

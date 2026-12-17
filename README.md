@@ -23,7 +23,7 @@ Windows may warn that the app is from an unknown publisher (the exe is not signe
 |---|---|
 | Ctrl+Shift+Alt + scroll | Zoom in and out around the cursor |
 | Ctrl+Shift+Alt + pinch on the touchpad | The same: spread two fingers to zoom in, bring them together to zoom out |
-| Let go of any of them | Back to normal |
+| Let go of any of them | Back to normal. After a pinch, once you let go of all of them: lift your fingers and pinch again as many times as you need |
 | Ctrl+Shift+Alt + drag with the left button, or slide two fingers on the touchpad | Move around while zoomed |
 | Ctrl+Shift+Alt + E (while zoomed) | Flashlight: darkens everything except a circle around the cursor |
 | Ctrl+Shift+Alt + `+` / `-` (while zoomed) | Flashlight size |

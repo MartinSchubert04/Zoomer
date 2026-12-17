@@ -83,8 +83,17 @@ Findings that led to it (tested with ffmpeg's three Windows capture methods whil
 - Raw Input can't swallow anything, so a small invisible window (`Shield`) sits under the cursor from
   the moment two fingers touch until the shortcut is released, to take the gesture instead of the app.
 
+## Done in 0.5.1
+
+- **The zoom survives lifting the fingers.** It went away at the end of each pinch, although nothing in
+  the code ends a session then. Likely cause, not confirmed: Windows simulates Ctrl + wheel for the
+  pinch and its Ctrl release makes `GetAsyncKeyState` report Ctrl as up while it's still held. After a
+  pinch the session now ends when every shortcut key is up, not the first one (`input::held`).
+
 ## To verify with real use
 
+- **Pinching several times** with the shortcut held must keep adding zoom. If it still goes away, log
+  the keyboard hook events (with their injected flag) during a pinch.
 - **Touchpad shield.** Pinching over a browser must not also zoom the page. If it does, the window
   under the cursor is being chosen before the shield appears, and it has to show up with the shortcut
   instead of with the second finger.
