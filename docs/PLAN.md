@@ -52,6 +52,27 @@ Discarded:
   moved from F to E. Assigning a key that another action uses swaps them.
 - Flashlight darkness in the window (60 to 90 %).
 
+## Done in 0.4.0
+
+- **Zoom only this monitor** (`screenshot_zoom`, `src/shot.rs`): boomer's approach as an option. A
+  capture of the monitor under the cursor, drawn zoomed with Direct2D in a topmost window; moving the
+  cursor to another monitor ends it. Tooltips in the settings window.
+
+Findings that led to it (tested with ffmpeg's three Windows capture methods while zoomed 2×):
+
+| Capture method | Who uses it | Sees the Magnification API zoom | Sees Zoom only this monitor |
+|---|---|---|---|
+| GDI (`gdigrab`) | older apps | yes | yes |
+| Desktop Duplication (`ddagrab`) | OBS display capture (default) | yes | yes |
+| Windows Graphics Capture (`gfxcapture`) | Chromium: Meet, the new Teams, Discord | **no** | yes |
+
+- The full-screen transform zooms **the whole desktop**: with 2× at the primary's center, the left
+  monitor showed a zoomed piece of the primary and the wallpaper. It can't be limited to one monitor.
+- The windowed magnifier control (`MagSetWindowSource`, what ZoomIt's live zoom uses) came out as a
+  flat grey rectangle with both Windows Graphics Capture and Desktop Duplication, so it's not a way to make a live zoom shareable.
+- A live zoom that is also shareable would need to capture a window with Windows Graphics Capture and
+  draw it zoomed: only that window, and clicks wouldn't land where they look. Not done.
+
 ## To verify with real use
 
 - **Multiple monitors.** The math assumes the fullscreen transform maps screen point `p` to content
@@ -60,7 +81,6 @@ Discarded:
   primary: check zooming on each.
 - **Elevated windows.** Low-level hooks of a non-elevated process don't see input aimed at an
   administrator window, so the shortcut won't work over one.
-- **Screen sharing / OBS**: whether captures show the zoom.
 - **Pan granularity at high zoom**: the API takes whole-pixel offsets, so at 16× a pan step is 16 screen
   pixels.
 

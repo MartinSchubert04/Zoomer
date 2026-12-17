@@ -221,6 +221,8 @@ pub struct Config {
     pub follow_edges: bool,
     pub pin_key: bool,
     pub freeze: bool,
+    /// Zoom sobre una captura de un solo monitor, visible al compartir pantalla (shot.rs).
+    pub screenshot_zoom: bool,
     pub start_with_windows: bool,
     pub auto_update: bool,
     /// Teclas de linterna, agrandarla, achicarla y fijar el zoom (indices KEY_*). Nunca dos iguales.
@@ -242,6 +244,7 @@ impl Default for Config {
             follow_edges: false,
             pin_key: false,
             freeze: false,
+            screenshot_zoom: false,
             start_with_windows: true,
             auto_update: true,
             keys: [Key(0x45), Key(Key::PLUS), Key(Key::MINUS), Key(0x5A)],
@@ -284,6 +287,7 @@ impl Config {
                 "follow_cursor" => c.follow_edges = parse_bool(v).unwrap_or(c.follow_edges),
                 "pin_key" => c.pin_key = parse_bool(v).unwrap_or(c.pin_key),
                 "freeze" => c.freeze = parse_bool(v).unwrap_or(c.freeze),
+                "screenshot_zoom" => c.screenshot_zoom = parse_bool(v).unwrap_or(c.screenshot_zoom),
                 "start_with_windows" => c.start_with_windows = parse_bool(v).unwrap_or(c.start_with_windows),
                 "auto_update" => c.auto_update = parse_bool(v).unwrap_or(c.auto_update),
                 k => {
@@ -331,6 +335,9 @@ impl Config {
              pin_key = {}\n\
              # Zoom into a still capture of the screen instead of the live screen\n\
              freeze = {}\n\
+             # Zoom a screenshot of the monitor you're on, like boomer: visible when sharing your screen,\n\
+             # other monitors stay as they are, the image doesn't move and clicks are blocked\n\
+             screenshot_zoom = {}\n\
              \n\
              # Flashlight: radius in screen pixels and darkness from 0.05 to 1\n\
              flashlight_radius = {}\n\
@@ -354,6 +361,7 @@ impl Config {
             b(self.follow_edges),
             b(self.pin_key),
             b(self.freeze),
+            b(self.screenshot_zoom),
             self.flashlight_radius,
             self.flashlight_darkness,
             b(self.start_with_windows),
@@ -410,6 +418,7 @@ mod tests {
         c.flashlight_radius = 320;
         c.flashlight_darkness = 0.5;
         c.auto_update = false;
+        c.screenshot_zoom = true;
         assert_eq!(Config::parse(&c.to_text()), c);
     }
 

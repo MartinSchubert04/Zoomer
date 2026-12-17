@@ -20,6 +20,7 @@ mod log;
 mod mag;
 mod overlay;
 mod settings;
+mod shot;
 mod ticker;
 mod tray;
 mod update;
@@ -224,6 +225,32 @@ fn main() {
         let hwnd = create_window();
         settings::preview(hwnd, &config::load().0);
         message_loop();
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if has("--preview-shot") {
+        // El zoom sobre captura a 2x en el centro del monitor principal, 3 segundos.
+        let m = overlay::IRect {
+            left: 0,
+            top: 0,
+            right: unsafe { GetSystemMetrics(SM_CXSCREEN) },
+            bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) },
+        };
+        if shot::show(m) {
+            let v = view::View { scale: 2.0, x: (m.w() / 4) as f64, y: (m.h() / 4) as f64 };
+            shot::draw(&v, false);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            shot::hide();
+        }
         return;
     }
     let updated = has("--updated");

@@ -42,6 +42,7 @@ gives a small menu with Settings, Pause and Exit.
 | Flashlight, Bigger / Smaller flashlight, Keep the zoom | E, `+` / `-`, Z | Click the field and press a key; it is used together with the shortcut. A key already in use by another action swaps with it |
 | Zoom speed | Normal | Slow, Normal, Fast |
 | Max zoom | 16× | 4×, 8×, 16×, 32× |
+| Zoom only this monitor | Off | Zooms a screenshot of the monitor you're on, like boomer: people you share your screen with can see it and other monitors stay as they are, but the image doesn't move and clicks are blocked while zoomed. Moving the cursor to another monitor ends the zoom |
 | Even zoom steps | Off | Each notch multiplies the zoom instead of adding a fixed amount (boomer adds) |
 | Smooth pixels | Off | Bilinear smoothing instead of sharp pixels |
 | Glide after drag | On | The view keeps sliding after a drag, like boomer |
@@ -54,6 +55,16 @@ gives a small menu with Settings, Pause and Exit.
 | Start with Windows | On | |
 | Update automatically | On | Checks GitHub at startup and every 30 minutes |
 | Pause zooming | Off | Not saved: Zoomer starts unpaused |
+
+Hovering a setting shows what it does.
+
+### Screen sharing and multiple monitors
+
+The normal zoom is done by Windows (the same as the Magnifier app), which zooms the whole desktop at
+once: with two monitors, the other one zooms too. Meet, Teams and Discord capture the screen before
+that zoom is applied, so people watching your shared screen don't see it (apps that capture with GDI
+or Desktop Duplication, like OBS's default display capture, do). **Zoom only this monitor** draws the
+zoom in Zoomer's own window from a screenshot instead, so it shows up in any screen share.
 
 Settings are saved to `%APPDATA%\Zoomer\config.ini`, which can also be edited by hand for values
 the window doesn't offer (for example `flashlight_radius = 260`); hand edits are picked up on the

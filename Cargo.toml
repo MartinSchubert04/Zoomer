@@ -1,6 +1,6 @@
 [package]
 name = "zoomer"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zoomer: zoom de pantalla en vivo para Windows con Ctrl+Shift+Alt + rueda"
 edition = "2021"
 

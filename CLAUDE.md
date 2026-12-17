@@ -20,6 +20,7 @@ cargo test                                 # pure logic: view math, config, upda
 cargo build                                # debug build (never copies itself to Programs)
 .\target\debug\zoomer.exe --selftest       # checks Magnification API, hooks and cursor without touching the screen
 .\target\debug\zoomer.exe --preview-settings   # debug only: opens just the settings window (no hooks, no zoom, nothing saved)
+.\target\debug\zoomer.exe --preview-shot       # debug only: covers the primary monitor with a 2x screenshot zoom for 3 s
 ```
 
 Before calling a change done: `cargo test` and `cargo build` with no errors or warnings. Don't run the
@@ -55,7 +56,8 @@ src/
   view.rs        pure view math (zoom at cursor, clamp, follow), with tests
   mag.rs         Magnification API wrapper (+ the undocumented smoothing switch)
   overlay.rs     flashlight shade window and freeze window
-  settings.rs    settings window (Direct2D + DirectWrite over Acrylic), key recording
+  settings.rs    settings window (Direct2D + DirectWrite over Acrylic), key recording, tooltips
+  shot.rs        "Zoom only this monitor": zoom drawn from a screenshot in a topmost window (Direct2D)
   tray.rs        tray icon, small right-click menu, notifications
   ticker.rs      animation clock thread (sleeps when not zoomed)
   update.rs      self-update from GitHub Releases (WinHTTP + BCrypt SHA-256), with tests

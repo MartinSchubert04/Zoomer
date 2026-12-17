@@ -11,7 +11,7 @@
 
 use crate::app::{
     ID_ANIMATE, ID_AUTOSTART, ID_AUTOUPDATE, ID_CHECK, ID_COMBO, ID_DARK, ID_EVEN, ID_FLASH, ID_FOLLOW,
-    ID_FREEZE, ID_GLIDE, ID_KEY, ID_MAX, ID_PAUSE, ID_PIN, ID_SMOOTH, ID_SPEED,
+    ID_FREEZE, ID_GLIDE, ID_KEY, ID_MAX, ID_PAUSE, ID_PIN, ID_SHOT, ID_SMOOTH, ID_SPEED,
 };
 use crate::config::{
     Combo, Config, Key, Speed, FLASHLIGHT_DARKNESS, FLASHLIGHT_SIZES, KEY_BIGGER, KEY_FLASHLIGHT, KEY_PIN,
@@ -104,7 +104,8 @@ impl R {
 
 enum Kind {
     Section(&'static str),
-    Toggle { id: u32, label: &'static str, on: bool },
+    /// `dim`: la opcion no tiene efecto ahora (por otra opcion); se ve apagada pero se puede cambiar.
+    Toggle { id: u32, label: &'static str, on: bool, tip: Option<&'static str>, dim: bool },
     Seg { base: u32, label: &'static str, label_r: R, opts: Vec<String>, sel: Option<usize>, segs: Vec<R> },
     /// Campo que graba una tecla: el atajo (modificadores) o la tecla de una accion.
     KeyField { field: Field, label: &'static str, value: String, label_r: R },
@@ -159,6 +160,9 @@ type Spot = (usize, Option<usize>);
 
 struct Gfx {
     factory: ID2D1Factory,
+    dw: IDWriteFactory,
+    /// Texto de los tooltips: con salto de linea, alineado arriba.
+    tip: IDWriteTextFormat,
     body: IDWriteTextFormat,
     small: IDWriteTextFormat,
     small_center: IDWriteTextFormat,
@@ -189,6 +193,8 @@ struct State {
     closed_at: Option<Instant>,
     quit_on_hide: bool,
     recording: Option<Rec>,
+    /// Item cuyo tooltip se ve (con el mouse; con el teclado se ve el del item con foco).
+    tip: Option<usize>,
 }
 
 thread_local! {
@@ -237,9 +243,9 @@ impl Builder {
         self.y += SECTION_H;
     }
 
-    fn toggle(&mut self, id: u32, label: &'static str, on: bool) {
+    fn toggle(&mut self, id: u32, label: &'static str, on: bool, tip: Option<&'static str>, dim: bool) {
         let r = R::new(self.cl + PAD - 8.0, self.y, self.cr - PAD + 8.0, self.y + ROW_H);
-        self.items.push(Item { r, kind: Kind::Toggle { id, label, on } });
+        self.items.push(Item { r, kind: Kind::Toggle { id, label, on, tip, dim } });
         self.y += ROW_H;
     }
 
@@ -274,6 +280,35 @@ impl Builder {
     }
 }
 
+// Tooltips: que hace cada opcion que no se explica sola.
+const TIP_SHOT: &str = "Zooms a screenshot of this monitor, like boomer. People you share your screen \
+with can see it and other monitors stay as they are, but the image doesn't move and clicks are \
+blocked. Moving the cursor to another monitor ends the zoom.";
+const TIP_EVEN: &str = "Each wheel notch multiplies the zoom instead of adding a fixed amount, so steps \
+feel the same at any zoom.";
+const TIP_SMOOTH: &str = "Blends pixels when zoomed instead of showing them as sharp squares.";
+const TIP_GLIDE: &str = "The view keeps sliding for a moment after you let go of a drag.";
+const TIP_FOLLOW: &str = "Moves the view when the cursor gets near the edge of the screen.";
+const TIP_FREEZE: &str = "Zooms into a still capture of the screen, so what's underneath stops moving.";
+const TIP_FREEZE_UNUSED: &str = "Not used with Zoom only this monitor, which always zooms a screenshot.";
+const TIP_PIN: &str = "With the shortcut held, the Keep the zoom key keeps the zoom after you let go. \
+Esc ends it.";
+const TIP_UPDATE: &str = "Checks GitHub at startup and every 30 minutes, and installs new versions \
+when you're not zooming.";
+const TIP_PAUSE: &str = "Turns the shortcut off until you turn this off or restart Zoomer.";
+
+/// Ancho de los tooltips y cuanto se espera con el mouse encima para mostrarlos.
+const TIP_W: f32 = 320.0;
+const TIP_DELAY_MS: u32 = 450;
+const TIP_TIMER: usize = 1;
+
+fn tip_of(it: &Item) -> Option<&'static str> {
+    match it.kind {
+        Kind::Toggle { tip, .. } => tip,
+        _ => None,
+    }
+}
+
 fn layout(st: &State, g: &Gfx) -> Layout {
     let c = &st.cfg;
     let w = 2.0 * COL_W;
@@ -294,15 +329,17 @@ fn layout(st: &State, g: &Gfx) -> Layout {
         MAX_ZOOMS.iter().map(|z| format!("{z}\u{00d7}")).collect(),
         MAX_ZOOMS.iter().position(|z| *z == c.max_zoom),
     );
-    b.toggle(ID_EVEN, "Even zoom steps", c.even_zoom);
-    if st.smoothing {
-        b.toggle(ID_SMOOTH, "Smooth pixels", c.smooth);
+    b.toggle(ID_SHOT, "Zoom only this monitor", c.screenshot_zoom, Some(TIP_SHOT), false);
+    b.toggle(ID_EVEN, "Even zoom steps", c.even_zoom, Some(TIP_EVEN), false);
+    if st.smoothing || c.screenshot_zoom {
+        b.toggle(ID_SMOOTH, "Smooth pixels", c.smooth, Some(TIP_SMOOTH), false);
     }
-    b.toggle(ID_GLIDE, "Glide after drag", c.glide);
-    b.toggle(ID_ANIMATE, "Animate zoom out", c.animate_out);
-    b.toggle(ID_FOLLOW, "Follow cursor at edges", c.follow_edges);
-    b.toggle(ID_FREEZE, "Freeze screen while zoomed", c.freeze);
-    b.toggle(ID_PIN, "Key to keep the zoom", c.pin_key);
+    b.toggle(ID_GLIDE, "Glide after drag", c.glide, Some(TIP_GLIDE), false);
+    b.toggle(ID_ANIMATE, "Animate zoom out", c.animate_out, None, false);
+    b.toggle(ID_FOLLOW, "Follow cursor at edges", c.follow_edges, Some(TIP_FOLLOW), false);
+    let freeze_tip = if c.screenshot_zoom { TIP_FREEZE_UNUSED } else { TIP_FREEZE };
+    b.toggle(ID_FREEZE, "Freeze screen while zoomed", c.freeze, Some(freeze_tip), c.screenshot_zoom);
+    b.toggle(ID_PIN, "Key to keep the zoom", c.pin_key, Some(TIP_PIN), false);
     b.section("FLASHLIGHT");
     b.seg(
         ID_FLASH,
@@ -327,9 +364,9 @@ fn layout(st: &State, g: &Gfx) -> Layout {
     b.key(Field::Action(KEY_SMALLER), "Smaller flashlight", c.keys[KEY_SMALLER].label());
     b.key(Field::Action(KEY_PIN), "Keep the zoom", c.keys[KEY_PIN].label());
     b.section("APP");
-    b.toggle(ID_AUTOSTART, "Start with Windows", c.start_with_windows);
-    b.toggle(ID_AUTOUPDATE, "Update automatically", c.auto_update);
-    b.toggle(ID_PAUSE, "Pause zooming", st.paused);
+    b.toggle(ID_AUTOSTART, "Start with Windows", c.start_with_windows, None, false);
+    b.toggle(ID_AUTOUPDATE, "Update automatically", c.auto_update, Some(TIP_UPDATE), false);
+    b.toggle(ID_PAUSE, "Pause zooming", st.paused, Some(TIP_PAUSE), false);
 
     let footer_y = left_end.max(b.y) + 12.0;
     let label = "Check for updates";
@@ -403,7 +440,10 @@ unsafe fn make_gfx() -> windows::core::Result<Gfx> {
     let small_center = text_format(&dw, family, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     let cell = cell_width(&dw, &body);
     let cell_small = cell_width(&dw, &small);
-    Ok(Gfx { factory, body, small, small_center, cell, cell_small })
+    let tip = text_format(&dw, family, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    tip.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+    tip.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+    Ok(Gfx { factory, dw, tip, body, small, small_center, cell, cell_small })
 }
 
 struct Painter<'a> {
@@ -507,11 +547,11 @@ unsafe fn paint(st: &mut State) -> windows::core::Result<()> {
             Kind::Section(name) => {
                 p.text(&g.small, name, R::new(it.r.l, it.r.t + 8.0, it.r.r, it.r.b), TEXT_2);
             }
-            Kind::Toggle { label, on, .. } => {
+            Kind::Toggle { label, on, dim, .. } => {
                 if hover.is_some() {
                     p.round(it.r, RADIUS, 0xffffff, if pressed { HOVER * 2.0 } else { HOVER });
                 }
-                p.text(&g.body, label, R::new(it.r.l + 8.0, it.r.t, it.r.r, it.r.b), TEXT);
+                p.text(&g.body, label, R::new(it.r.l + 8.0, it.r.t, it.r.r, it.r.b), if *dim { TEXT_3 } else { TEXT });
                 // Interruptor: prendido = acento lleno con la perilla a la derecha.
                 let cy = (it.r.t + it.r.b) / 2.0;
                 let track = R::new(it.r.r - 8.0 - 30.0, cy - 8.0, it.r.r - 8.0, cy + 8.0);
@@ -581,6 +621,32 @@ unsafe fn paint(st: &mut State) -> windows::core::Result<()> {
         }
         if focus_item == Some(i) {
             p.outline(it.r.inset(-2.0, -2.0), RADIUS + 2.0, ACCENT);
+        }
+    }
+
+    // Tooltip: flota sobre lo demas, casi opaco, abajo de la fila (o arriba si no entra).
+    let tip_item = if st.keyboard { focus_item } else { st.tip };
+    if let Some((it, text)) = tip_item.and_then(|i| l.items.get(i)).and_then(|it| tip_of(it).map(|t| (it, t))) {
+        let inner = TIP_W - 24.0;
+        if let Ok(layout) = g.dw.CreateTextLayout(&wide(text), &g.tip, inner, 1000.0) {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            let h = m.height + 18.0;
+            let x = (it.r.l + 8.0).min(l.w - 8.0 - TIP_W).max(8.0);
+            let mut y = it.r.b + 4.0;
+            if y + h > l.h - 8.0 {
+                y = it.r.t - 4.0 - h;
+            }
+            let b = R::new(x, y, x + TIP_W, y + h);
+            p.round(b, RADIUS, PANEL_2, 0.97);
+            p.outline(b, RADIUS, LINE_STRONG);
+            p.brush.SetColor(&color(TEXT, 1.0));
+            rt.DrawTextLayout(
+                windows_numerics::Vector2 { X: x + 12.0, Y: y + 9.0 },
+                &layout,
+                p.brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
         }
     }
 
@@ -665,6 +731,7 @@ fn hide(hwnd: HWND) {
         s.pressed = None;
         s.keyboard = false;
         s.recording = None;
+        s.tip = None;
         // El render target ocupa memoria de video: se suelta mientras no se ve.
         s.rt = None;
         s.brush = None;
@@ -824,6 +891,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (x, y) = mouse_at(lparam, s.dpi);
                 let h = s.layout.as_ref().and_then(|l| hit(l, x, y));
                 let changed = h != s.hover;
+                if changed {
+                    // Si ya se estaba viendo un tooltip, el siguiente aparece sin esperar.
+                    let warm = s.tip.is_some();
+                    s.tip = None;
+                    let _ = KillTimer(Some(hwnd), TIP_TIMER);
+                    let with_tip = h.map(|h| h.0).filter(|i| s.layout.as_ref().and_then(|l| l.items.get(*i)).and_then(tip_of).is_some());
+                    if let Some(i) = with_tip {
+                        if warm {
+                            s.tip = Some(i);
+                        } else {
+                            SetTimer(Some(hwnd), TIP_TIMER, TIP_DELAY_MS, None);
+                        }
+                    }
+                }
                 s.hover = h;
                 changed
             });
@@ -837,7 +918,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 s.tracking = false;
                 s.hover = None;
                 s.pressed = None;
+                s.tip = None;
             });
+            let _ = KillTimer(Some(hwnd), TIP_TIMER);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIP_TIMER => {
+            let _ = KillTimer(Some(hwnd), TIP_TIMER);
+            with(|s| s.tip = s.hover.map(|h| h.0));
             invalidate(hwnd);
             LRESULT(0)
         }
@@ -964,6 +1053,7 @@ fn create(owner: HWND) -> Option<HWND> {
             closed_at: None,
             quit_on_hide: false,
             recording: None,
+            tip: None,
         };
         ST.with(|s| *s.borrow_mut() = Some(st));
         Some(hwnd)
@@ -1101,7 +1191,14 @@ pub fn show_update_result(kind: usize) -> bool {
 #[cfg(debug_assertions)]
 pub fn preview(owner: HWND, cfg: &Config) {
     open(owner, cfg, false, true);
-    with(|s| s.quit_on_hide = true);
+    with(|s| {
+        s.quit_on_hide = true;
+        // ZOOMER_PREVIEW_FOCUS=n: arranca con el foco de teclado en el control n (muestra su tooltip).
+        if let Some(n) = std::env::var("ZOOMER_PREVIEW_FOCUS").ok().and_then(|v| v.parse().ok()) {
+            s.focus = n;
+            s.keyboard = true;
+        }
+    });
     if let Some(h) = window() {
         let mut r = RECT::default();
         unsafe {

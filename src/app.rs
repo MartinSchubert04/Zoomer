@@ -11,7 +11,7 @@ use crate::mag::Mag;
 use crate::overlay::{Freeze, IRect, Shade};
 use crate::update::{self, Staged};
 use crate::view::{ease_out, next_scale, Rect, View};
-use crate::{autostart, settings, ticker, tray};
+use crate::{autostart, settings, shot, ticker, tray};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -50,6 +50,7 @@ pub const ID_ANIMATE: u32 = 53;
 pub const ID_FOLLOW: u32 = 54;
 pub const ID_PIN: u32 = 55;
 pub const ID_FREEZE: u32 = 56;
+pub const ID_SHOT: u32 = 57;
 pub const ID_AUTOSTART: u32 = 60;
 pub const ID_AUTOUPDATE: u32 = 61;
 pub const ID_CHECK: u32 = 62;
@@ -68,6 +69,8 @@ pub struct App {
     monitor: Rect,
     mon_i: IRect,
     session: bool,
+    /// Esta sesion hace zoom sobre una captura (shot.rs) en vez de con la Magnification API.
+    shot: bool,
     /// Vuelta animada a 1x: desde que vista y cuanto avanzo (0..1).
     ending: Option<(View, f64)>,
     pinned: bool,
@@ -132,6 +135,7 @@ impl App {
             monitor: to_rect(mon_i),
             mon_i,
             session: false,
+            shot: false,
             ending: None,
             pinned: false,
             vel: (0.0, 0.0),
@@ -204,7 +208,10 @@ impl App {
             self.monitor = to_rect(m);
             ticker::set_hz(hz);
             // La captura se saca antes del primer zoom, tal como se ve la pantalla ahora.
-            if self.cfg.freeze {
+            self.shot = self.cfg.screenshot_zoom && shot::show(m);
+            if self.shot {
+                self.shade.raise();
+            } else if self.cfg.freeze {
                 self.freeze.show(m);
                 self.shade.raise();
             }
@@ -252,6 +259,10 @@ impl App {
         self.view = View::IDENTITY;
         self.mag.reset();
         self.freeze.hide();
+        if self.shot {
+            shot::hide();
+            self.shot = false;
+        }
         if let Some(s) = self.pending_update.take() {
             self.apply_update(s);
         }
@@ -301,6 +312,11 @@ impl App {
 
         // Red de seguridad: si se perdio el "soltar" del atajo, igual termina.
         if self.session && !self.pinned && !combo_held(self.cfg.combo) {
+            self.end();
+        }
+        // Con el zoom sobre captura, llevar el cursor a otro monitor lo termina.
+        let m = self.mon_i;
+        if self.session && self.shot && !(p.x >= m.left && p.x < m.right && p.y >= m.top && p.y < m.bottom) {
             self.end();
         }
 
@@ -370,7 +386,11 @@ impl App {
             }
         }
 
-        self.mag.set(&self.view);
+        if self.shot {
+            shot::draw(&self.view, self.cfg.smooth);
+        } else {
+            self.mag.set(&self.view);
+        }
 
         let goal = if self.flash_on { self.cfg.flashlight_darkness } else { 0.0 };
         let step = FLASH_FADE * dt;
@@ -379,7 +399,8 @@ impl App {
         } else {
             (self.flash_alpha - step).max(goal)
         };
-        let r = (self.flash_radius / self.view.scale).round() as i32;
+        // Con la Magnification API la sombra tambien se amplia: el agujero se dibuja chico.
+        let r = if self.shot { self.flash_radius } else { self.flash_radius / self.view.scale }.round() as i32;
         self.shade.update(self.mon_i, (self.flash_alpha * 255.0) as u8, p.x, p.y, r);
 
         ticker::set_active(self.session || self.ending.is_some() || self.flash_alpha > 0.0);
@@ -426,6 +447,7 @@ impl App {
                 ID_FOLLOW => c.follow_edges = !c.follow_edges,
                 ID_PIN => c.pin_key = !c.pin_key,
                 ID_FREEZE => c.freeze = !c.freeze,
+                ID_SHOT => c.screenshot_zoom = !c.screenshot_zoom,
                 ID_AUTOSTART => {
                     c.start_with_windows = !c.start_with_windows;
                     autostart::set(c.start_with_windows);

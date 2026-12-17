@@ -39,6 +39,12 @@ uppercase. Grayscale antialiasing, since ClearType needs an opaque background.
 - **Key field**: `PANEL` box with the key in the center. Clicking it starts recording: the border turns
   accent and it says "Press keys" (shortcut) or "Press a key" (actions). The shortcut shows the
   modifiers live and is saved when they are all released; Esc cancels.
+- **Tooltip**: after 450 ms over a setting (at once if another tooltip was just showing, and at once
+  for the control focused with the keyboard). A `PANEL_2` box at 97 %, `LINE_STRONG` border, radius
+  6, 320 DIP wide, 12 px text, below the row or above it if it doesn't fit. It says what the setting
+  does, never which keys to press.
+- **Dimmed row**: a setting that has no effect right now (Freeze with Zoom only this monitor) keeps
+  working but its label turns `TEXT_3`, and its tooltip says why.
 - **Button**: transparent with a `LINE_STRONG` border, radius 6.
 - **Close**: an X drawn with two lines, hover background.
 
