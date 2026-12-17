@@ -1,6 +1,6 @@
 [package]
 name = "zoomer"
-version = "0.4.0"
+version = "0.5.0"
 description = "Zoomer: zoom de pantalla en vivo para Windows con Ctrl+Shift+Alt + rueda"
 edition = "2021"
 
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+  "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
   "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
@@ -27,6 +28,7 @@ windows = { version = "0.61", features = [
   "Win32_System_Threading",
   "Win32_UI_Controls",
   "Win32_UI_HiDpi",
+  "Win32_UI_Input",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Magnification",
   "Win32_UI_Shell",

@@ -73,8 +73,21 @@ Findings that led to it (tested with ffmpeg's three Windows capture methods whil
 - A live zoom that is also shareable would need to capture a window with Windows Graphics Capture and
   draw it zoomed: only that window, and clicks wouldn't land where they look. Not done.
 
+## Done in 0.5.0
+
+- **Touchpad** (`src/touchpad.rs`): with the shortcut held, a two-finger pinch zooms and a two-finger
+  slide pans. The first 2 mm decide which one it is, until a finger lifts.
+- The low-level mouse hook isn't expected to see precision touchpad gestures: Windows sends them to the
+  window under the cursor. So the contacts are read with Raw Input (HID usage page 0x0D, usage 0x05,
+  `RIDEV_INPUTSINK`) and measured in millimeters.
+- Raw Input can't swallow anything, so a small invisible window (`Shield`) sits under the cursor from
+  the moment two fingers touch until the shortcut is released, to take the gesture instead of the app.
+
 ## To verify with real use
 
+- **Touchpad shield.** Pinching over a browser must not also zoom the page. If it does, the window
+  under the cursor is being chosen before the shield appears, and it has to show up with the shortcut
+  instead of with the second finger.
 - **Multiple monitors.** The math assumes the fullscreen transform maps screen point `p` to content
   `offset + p / scale` across the whole desktop (origin at the primary monitor), and keeps the view
   inside the monitor under the cursor. Martin's setup has a 1920×1080 monitor left of a 2560×1440

@@ -1,6 +1,6 @@
-// El estado de Zoomer y lo que pasa en cada tick: la sesion de zoom (empieza con el atajo + rueda,
-// termina al soltar el atajo), la inercia, la linterna, el modo congelar, los comandos de la ventana
-// de ajustes y del menu de la bandeja, y las actualizaciones.
+// El estado de Zoomer y lo que pasa en cada tick: la sesion de zoom (empieza con el atajo + rueda o
+// pellizco en el touchpad, termina al soltar el atajo), la inercia, la linterna, el modo congelar,
+// los comandos de la ventana de ajustes y del menu de la bandeja, y las actualizaciones.
 //
 // Vive en el hilo principal. Nunca se queda prestado mientras corre un bucle modal (menu, cuadros
 // de mensaje): los hooks y los ticks siguen llegando en ese momento.
@@ -8,7 +8,8 @@
 use crate::config::{self, Combo, Config, Key, Speed, FLASHLIGHT_DARKNESS, FLASHLIGHT_SIZES, MAX_ZOOMS};
 use crate::input::{self, combo_held, Cmd, SHARED};
 use crate::mag::Mag;
-use crate::overlay::{Freeze, IRect, Shade};
+use crate::overlay::{Freeze, IRect, Shade, Shield};
+use crate::touchpad::Touchpad;
 use crate::update::{self, Staged};
 use crate::view::{ease_out, next_scale, Rect, View};
 use crate::{autostart, settings, shot, ticker, tray};
@@ -16,9 +17,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostQuitMessage};
 
@@ -34,6 +35,10 @@ const OUT_SECS: f64 = 0.15;
 const FLASH_FADE: f64 = 6.0;
 /// Margen de "Follow cursor at edges", en pixeles de pantalla.
 const FOLLOW_MARGIN: f64 = 24.0;
+/// Deslizar dos dedos por esta distancia (mm) mueve la vista un ancho de pantalla.
+const SLIDE_MM: f64 = 100.0;
+/// Si algun touchpad ademas manda rueda por el mismo gesto, se ignora hasta este tiempo despues.
+const TOUCH_WHEEL: Duration = Duration::from_millis(1000);
 
 // Comandos de la ventana de ajustes y del menu de la bandeja.
 pub const ID_SETTINGS: u32 = 1;
@@ -81,6 +86,12 @@ pub struct App {
     flash_radius: f64,
     shade: Shade,
     freeze: Freeze,
+    touch: Touchpad,
+    shield: Shield,
+    /// Deslizamiento de dos dedos que el tick todavia no proceso, en pixeles de pantalla.
+    touch_pan: (f64, f64),
+    /// Ultima vez que hubo dos dedos en el touchpad con el atajo apretado.
+    touched: Option<Instant>,
     pending_update: Option<Box<Staged>>,
     pub relaunch: Option<PathBuf>,
     pub update_tx: Option<Sender<()>>,
@@ -144,6 +155,10 @@ impl App {
             flash_alpha: 0.0,
             shade: Shade::new(),
             freeze: Freeze::new(),
+            touch: Touchpad::default(),
+            shield: Shield::new(),
+            touch_pan: (0.0, 0.0),
+            touched: None,
             pending_update: None,
             relaunch: None,
             update_tx: None,
@@ -190,13 +205,51 @@ impl App {
 
     /// Llego rueda o arrastre desde los hooks.
     pub fn on_input(&mut self) {
-        let wheel = SHARED.with(|s| s.borrow().wheel);
+        let touching = self.touching();
+        let wheel = SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            if touching {
+                s.wheel = 0;
+            }
+            s.wheel
+        });
         if !self.session && wheel != 0 {
             self.start_session();
         }
         if self.session {
             ticker::set_active(true);
         }
+    }
+
+    fn touching(&self) -> bool {
+        self.touched.is_some_and(|t| t.elapsed() < TOUCH_WHEEL)
+    }
+
+    /// Llego un reporte del touchpad (WM_INPUT). Llegan siempre que se lo toca: sin el atajo
+    /// apretado ni se leen.
+    pub fn on_touch(&mut self, lparam: LPARAM) {
+        // Arrastrando con el boton del touchpad suele haber un dedo apretando y otro moviendo: no es
+        // un pellizco.
+        let dragging = SHARED.with(|s| s.borrow().dragging);
+        if self.paused || dragging || !combo_held(self.cfg.combo) {
+            self.touch.reset();
+            return;
+        }
+        let Some(m) = self.touch.read(lparam) else { return };
+        self.touched = Some(Instant::now());
+        let p = cursor();
+        self.shield.show(p.x, p.y);
+        if m.zoom > 1.0 && !self.session {
+            self.start_session();
+        }
+        if self.session {
+            self.target = (self.target * m.zoom.powf(self.cfg.speed.pinch())).clamp(1.0, self.cfg.max_zoom as f64);
+            let k = (self.monitor.right - self.monitor.left) / SLIDE_MM;
+            self.touch_pan.0 += m.slide.0 * k;
+            self.touch_pan.1 += m.slide.1 * k;
+        }
+        // Tambien sin zoom: el tick saca el escudo al soltar el atajo.
+        ticker::set_active(true);
     }
 
     fn start_session(&mut self) {
@@ -221,6 +274,7 @@ impl App {
         self.pinned = false;
         self.target = self.view.scale;
         self.vel = (0.0, 0.0);
+        self.touch_pan = (0.0, 0.0);
         self.last = Instant::now();
         SHARED.with(|s| {
             let mut s = s.borrow_mut();
@@ -307,8 +361,22 @@ impl App {
             s.pan = (0, 0);
             r
         });
+        // Dos dedos deslizandose son un arrastre mas.
+        let wheel = if self.touching() { 0 } else { wheel };
+        let slide = std::mem::take(&mut self.touch_pan);
+        let pan = (pan.0 as f64 + slide.0, pan.1 as f64 + slide.1);
+        let dragging = dragging || self.touch.sliding();
         let p = cursor();
         let (cx, cy) = (p.x as f64, p.y as f64);
+
+        if self.shield.shown() {
+            if combo_held(self.cfg.combo) {
+                self.shield.show(p.x, p.y);
+            } else {
+                self.shield.hide();
+                self.touch.reset();
+            }
+        }
 
         // Red de seguridad: si se perdio el "soltar" del atajo, igual termina.
         if self.session && !self.pinned && !combo_held(self.cfg.combo) {
@@ -344,8 +412,8 @@ impl App {
 
             // Arrastre: el contenido sigue a la mano (el cursor real queda quieto).
             let mut inst = (0.0, 0.0);
-            if pan != (0, 0) {
-                let (dx, dy) = (-(pan.0 as f64) / s, -(pan.1 as f64) / s);
+            if pan != (0.0, 0.0) {
+                let (dx, dy) = (-pan.0 / s, -pan.1 / s);
                 self.view.x += dx;
                 self.view.y += dy;
                 if dt > 0.0 {
@@ -403,7 +471,7 @@ impl App {
         let r = if self.shot { self.flash_radius } else { self.flash_radius / self.view.scale }.round() as i32;
         self.shade.update(self.mon_i, (self.flash_alpha * 255.0) as u8, p.x, p.y, r);
 
-        ticker::set_active(self.session || self.ending.is_some() || self.flash_alpha > 0.0);
+        ticker::set_active(self.session || self.ending.is_some() || self.flash_alpha > 0.0 || self.shield.shown());
     }
 
     // ---- Ajustes y menu de la bandeja ----

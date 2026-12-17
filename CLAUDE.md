@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Zoomer: live screen zoom for Windows, inspired by [boomer](https://github.com/tsoding/boomer). Hold
-Ctrl+Shift+Alt and scroll to zoom the real screen; let go and it returns to 1x. A tray app in Rust on raw
+Ctrl+Shift+Alt and scroll (or pinch on a touchpad) to zoom the real screen; let go and it returns to 1x. A tray app in Rust on raw
 Win32 (`windows` crate, no UI framework), with the zoom done by Windows' Magnification API.
 
 ## Where each decision lives
@@ -53,9 +53,10 @@ src/
   main.rs        startup: single instance, copy to %LOCALAPPDATA%\Programs\Zoomer, hidden window, message loop
   app.rs         state and per-tick logic: zoom session, glide, flashlight, freeze, setting commands, updates
   input.rs       low-level keyboard/mouse hooks: decide what to swallow, accumulate wheel/drag, post messages
+  touchpad.rs    precision touchpad over Raw Input: two-finger pinch and slide, with tests
   view.rs        pure view math (zoom at cursor, clamp, follow), with tests
   mag.rs         Magnification API wrapper (+ the undocumented smoothing switch)
-  overlay.rs     flashlight shade window and freeze window
+  overlay.rs     flashlight shade, freeze window and the touchpad gesture shield
   settings.rs    settings window (Direct2D + DirectWrite over Acrylic), key recording, tooltips
   shot.rs        "Zoom only this monitor": zoom drawn from a screenshot in a topmost window (Direct2D)
   tray.rs        tray icon, small right-click menu, notifications

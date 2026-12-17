@@ -1,7 +1,7 @@
 # Zoomer
 
-Live screen zoom for Windows. Hold **Ctrl+Shift+Alt** and scroll to zoom into whatever is under the
-cursor; let go and the screen goes back to normal. Inspired by
+Live screen zoom for Windows. Hold **Ctrl+Shift+Alt** and scroll (or pinch on a laptop's touchpad) to
+zoom into whatever is under the cursor; let go and the screen goes back to normal. Inspired by
 [boomer](https://github.com/tsoding/boomer) by Tsoding.
 
 Unlike boomer, which takes a screenshot and lets you navigate it, Zoomer zooms the live screen through
@@ -22,14 +22,19 @@ Windows may warn that the app is from an unknown publisher (the exe is not signe
 | Control | What it does |
 |---|---|
 | Ctrl+Shift+Alt + scroll | Zoom in and out around the cursor |
+| Ctrl+Shift+Alt + pinch on the touchpad | The same: spread two fingers to zoom in, bring them together to zoom out |
 | Let go of any of them | Back to normal |
-| Ctrl+Shift+Alt + drag with the left button | Move around while zoomed |
+| Ctrl+Shift+Alt + drag with the left button, or slide two fingers on the touchpad | Move around while zoomed |
 | Ctrl+Shift+Alt + E (while zoomed) | Flashlight: darkens everything except a circle around the cursor |
 | Ctrl+Shift+Alt + `+` / `-` (while zoomed) | Flashlight size |
 | Ctrl+Shift+Alt + Z (while zoomed, if enabled) | Keep the zoom after letting go; Esc or Ctrl+Shift+Alt+Z again ends it |
 
 Keys are only intercepted during a zoom, so other apps keep their own shortcuts. The shortcut and
 every key can be changed in the settings.
+
+The touchpad gestures need a precision touchpad, which nearly every Windows 10 and 11 laptop has
+(Settings → Bluetooth & devices → Touchpad shows gesture options if it is one). **Zoom speed** also sets
+how much a pinch zooms.
 
 ## Settings
 

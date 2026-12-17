@@ -95,6 +95,15 @@ impl Speed {
         }
     }
 
+    /// Exponente del pellizco en el touchpad: con 1, separar los dedos al doble es zoom 2x.
+    pub fn pinch(self) -> f64 {
+        match self {
+            Speed::Slow => 1.0,
+            Speed::Normal => 1.5,
+            Speed::Fast => 2.2,
+        }
+    }
+
     fn parse(s: &str) -> Option<Speed> {
         Speed::ALL.into_iter().find(|v| v.key() == s.to_ascii_lowercase())
     }
@@ -315,7 +324,7 @@ impl Config {
         format!(
             "# Zoomer settings. The settings window rewrites this file; hand edits are picked up on the next zoom.\n\
              \n\
-             # Keys to hold while scrolling: any of ctrl, shift, alt and win joined with +\n\
+             # Keys to hold while scrolling or pinching: any of ctrl, shift, alt and win joined with +\n\
              shortcut = {}\n\
              # slow, normal or fast\n\
              zoom_speed = {}\n\

@@ -1,5 +1,6 @@
 // Zoomer: zoom de pantalla en vivo para Windows. Basado en boomer (tsoding), pero en vez de una
-// captura que se navega, mantenes Ctrl+Shift+Alt y la rueda amplia la pantalla real; al soltar vuelve.
+// captura que se navega, mantenes Ctrl+Shift+Alt y la rueda (o separar dos dedos en el touchpad) amplia
+// la pantalla real; al soltar vuelve.
 //
 // Arranque: instancia unica, ventana oculta (recibe los mensajes de hooks, bandeja, ticks y
 // actualizaciones), hooks, icono en la bandeja y el hilo de actualizaciones. Ver app.rs.
@@ -22,6 +23,7 @@ mod overlay;
 mod settings;
 mod shot;
 mod ticker;
+mod touchpad;
 mod tray;
 mod update;
 mod view;
@@ -70,6 +72,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         input::WM_Z_INPUT => {
             input::SHARED.with(|s| s.borrow_mut().input_posted = false);
             with_app(|a| a.on_input());
+        }
+        WM_INPUT => {
+            with_app(|a| a.on_touch(lparam));
+            // Windows libera el reporte en DefWindowProc.
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         input::WM_Z_KEY => {
             if let Some(cmd) = input::Cmd::from(wparam.0) {
@@ -170,6 +177,7 @@ fn selftest() -> bool {
     let hooks = input::install(hwnd);
     input::uninstall();
     check("hooks", hooks, String::new());
+    check("touchpad", touchpad::Touchpad::listen(hwnd), touchpad::describe());
     let mut p = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut p);
@@ -302,6 +310,7 @@ fn main() {
         return;
     }
     input::install(hwnd);
+    touchpad::Touchpad::listen(hwnd);
     ticker::start(hwnd);
     tray::add(hwnd, &format!("Zoomer {}", update::CURRENT));
     app.update_tx = Some(update::spawn(hwnd, app.auto_update.clone()));
@@ -313,7 +322,7 @@ fn main() {
         tray::notify(
             hwnd,
             "Zoomer is running",
-            &format!("Hold {combo} and scroll to zoom. Click this icon for settings."),
+            &format!("Hold {combo} and scroll, or pinch on a touchpad, to zoom. Click this icon for settings."),
         );
     }
 
