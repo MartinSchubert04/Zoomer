@@ -1,6 +1,6 @@
 [package]
 name = "zoomer"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zoomer: zoom de pantalla en vivo para Windows con Ctrl+Shift+Alt + rueda"
 edition = "2021"
 
@@ -13,7 +13,11 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Networking_WinHttp",
   "Win32_Security",
@@ -21,12 +25,15 @@ windows = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_Threading",
+  "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Magnification",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# Ya viene con `windows` (es el tipo de los puntos de Direct2D); solo hace falta nombrarlo.
+windows-numerics = "0.2"
 
 [build-dependencies]
 embed-resource = "3"

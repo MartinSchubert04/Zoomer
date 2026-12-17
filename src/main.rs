@@ -19,12 +19,13 @@ mod input;
 mod log;
 mod mag;
 mod overlay;
+mod settings;
 mod ticker;
 mod tray;
 mod update;
 mod view;
 
-use app::{Action, App};
+use app::{App, ID_SETTINGS};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::w;
@@ -42,6 +43,21 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// Corre `f` con el estado, si no esta prestado (no deberia estarlo nunca: ver app.rs).
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Copia de lo que la ventana de ajustes necesita para dibujarse.
+fn snapshot() -> Option<(config::Config, bool, bool)> {
+    with_app(|a| (a.cfg.clone(), a.paused, a.mag.has_smoothing()))
+}
+
+/// Aplica un comando (de la ventana de ajustes o del menu) y le pasa a la ventana la config nueva.
+fn run_command(id: u32) {
+    if let Some((cfg, paused)) = with_app(|a| {
+        a.command(id);
+        (a.cfg.clone(), a.paused)
+    }) {
+        settings::refresh(&cfg, paused);
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -67,18 +83,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 .then(|| Box::from_raw(lparam.0 as *mut update::Staged));
             with_app(|a| a.on_update(wparam.0, staged));
         }
-        tray::WM_Z_TRAY => {
-            if tray::is_menu_event(lparam) {
-                // El menu es un bucle modal: se muestra con una copia de la config, sin el estado prestado.
-                if let Some((cfg, paused, smooth)) = with_app(|a| (a.cfg.clone(), a.paused, a.mag.has_smoothing())) {
-                    if let Some(id) = tray::menu(hwnd, &cfg, paused, smooth) {
-                        if let Some(Action::Message(title, text)) = with_app(|a| a.command(id)) {
-                            tray::message(hwnd, &title, &text);
+        tray::WM_Z_TRAY => match tray::event(lparam) {
+            tray::Event::Open => {
+                if let Some((cfg, paused, smooth)) = snapshot() {
+                    settings::toggle(hwnd, &cfg, paused, smooth);
+                }
+            }
+            tray::Event::Menu => {
+                // El menu es un bucle modal: se muestra sin el estado prestado.
+                if let Some(paused) = with_app(|a| a.paused) {
+                    match tray::menu(hwnd, paused) {
+                        Some(ID_SETTINGS) => {
+                            if let Some((cfg, paused, smooth)) = snapshot() {
+                                settings::open(hwnd, &cfg, paused, smooth);
+                            }
                         }
+                        Some(id) => run_command(id),
+                        None => {}
                     }
                 }
             }
-        }
+            tray::Event::Other => {}
+        },
+        settings::WM_Z_SETTING => run_command(wparam.0 as u32),
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
             // Explorer se reinicio: hay que volver a poner el icono.
             tray::add(hwnd, &format!("Zoomer {}", update::CURRENT));
@@ -86,6 +113,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
     LRESULT(0)
+}
+
+fn message_loop() {
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }
 
 fn create_window() -> HWND {
@@ -181,6 +218,14 @@ fn main() {
     if has("--selftest") {
         std::process::exit(if selftest() { 0 } else { 1 });
     }
+    #[cfg(debug_assertions)]
+    if has("--preview-settings") {
+        // Solo la ventana de ajustes, para verla en desarrollo: sin hooks, sin zoom, sin guardar.
+        let hwnd = create_window();
+        settings::preview(hwnd, &config::load().0);
+        message_loop();
+        return;
+    }
     let updated = has("--updated");
 
     // Instancia unica. Despues de actualizar, la version nueva espera a que la vieja la suelte
@@ -241,17 +286,11 @@ fn main() {
         tray::notify(
             hwnd,
             "Zoomer is running",
-            &format!("Hold {combo} and scroll to zoom. Settings are in this icon's menu."),
+            &format!("Hold {combo} and scroll to zoom. Click this icon for settings."),
         );
     }
 
-    unsafe {
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    message_loop();
 
     // Salida: sacar los hooks, volver a 1x (Drop de Mag) y el icono; soltar la instancia unica
     // antes de lanzar la version nueva si es una actualizacion.

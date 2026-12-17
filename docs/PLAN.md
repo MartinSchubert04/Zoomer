@@ -31,7 +31,8 @@ Discarded:
   the Magnification API zooms like anything else.
 - **Desktop Duplication + own rendering for live zoom**: clicks would land in the wrong place under a
   click-through window; the Magnification API keeps the cursor and clicks consistent for free.
-- **Tauri/winit/wgpu**: far heavier than what a tray icon, a menu and two plain windows need.
+- **Tauri/winit/wgpu**: far heavier than what a tray icon, a settings window and two plain windows
+  need. The settings window is drawn with Direct2D and DirectWrite, which ship with Windows.
 
 ## Done in 0.1.0
 
@@ -40,6 +41,16 @@ Discarded:
   steps, smoothing switch, configurable shortcut, speed and max zoom; all from the tray menu.
 - Self-copy to `%LOCALAPPDATA%\Programs\Zoomer`, start with Windows, single instance.
 - Self-update from GitHub Releases (`latest.json` + SHA-256), applied when not zooming.
+
+## Done in 0.3.0
+
+- Settings window (left click on the tray icon) instead of the settings in the tray menu: two
+  columns, Acrylic, the Neovim look from Ethereon (see `DESIGN.md`). The right-click menu keeps only
+  Settings, Pause and Exit.
+- The shortcut is recorded by pressing it: any combination of Ctrl, Shift, Alt and Win.
+- The action keys (flashlight, bigger, smaller, keep the zoom) are recorded too; the flashlight
+  moved from F to E. Assigning a key that another action uses swaps them.
+- Flashlight darkness in the window (60 to 90 %).
 
 ## To verify with real use
 

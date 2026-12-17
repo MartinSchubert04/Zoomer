@@ -10,6 +10,7 @@ Win32 (`windows` crate, no UI framework), with the zoom done by Windows' Magnifi
 |---|---|
 | What boomer does, the plan, discarded alternatives, what's pending | `docs/PLAN.md` |
 | Controls, settings, install | `README.md` |
+| Look of the settings window (colors, type, components) | `DESIGN.md` |
 | What each module does | header comment of each file in `src/` |
 
 ## Commands
@@ -18,6 +19,7 @@ Win32 (`windows` crate, no UI framework), with the zoom done by Windows' Magnifi
 cargo test                                 # pure logic: view math, config, update parsing
 cargo build                                # debug build (never copies itself to Programs)
 .\target\debug\zoomer.exe --selftest       # checks Magnification API, hooks and cursor without touching the screen
+.\target\debug\zoomer.exe --preview-settings   # debug only: opens just the settings window (no hooks, no zoom, nothing saved)
 ```
 
 Before calling a change done: `cargo test` and `cargo build` with no errors or warnings. Don't run the
@@ -48,12 +50,13 @@ publishes it with `latest.json`; installed copies update themselves from it with
 ```
 src/
   main.rs        startup: single instance, copy to %LOCALAPPDATA%\Programs\Zoomer, hidden window, message loop
-  app.rs         state and per-tick logic: zoom session, glide, flashlight, freeze, tray commands, updates
+  app.rs         state and per-tick logic: zoom session, glide, flashlight, freeze, setting commands, updates
   input.rs       low-level keyboard/mouse hooks: decide what to swallow, accumulate wheel/drag, post messages
   view.rs        pure view math (zoom at cursor, clamp, follow), with tests
   mag.rs         Magnification API wrapper (+ the undocumented smoothing switch)
   overlay.rs     flashlight shade window and freeze window
-  tray.rs        tray icon, menu, notifications
+  settings.rs    settings window (Direct2D + DirectWrite over Acrylic), key recording
+  tray.rs        tray icon, small right-click menu, notifications
   ticker.rs      animation clock thread (sleeps when not zoomed)
   update.rs      self-update from GitHub Releases (WinHTTP + BCrypt SHA-256), with tests
   config.rs      %APPDATA%\Zoomer\config.ini, with tests
@@ -65,15 +68,16 @@ src/
 ## Project rules
 
 - **Light above all.** No UI framework, no async runtime, no HTTP or JSON crates: Windows already has
-  WinHTTP, BCrypt and GDI. A new dependency needs a reason that Win32 can't cover. Idle CPU must stay
+  WinHTTP, BCrypt, GDI, Direct2D and DirectWrite. A new dependency needs a reason that Win32 can't cover. Idle CPU must stay
   at 0 (the ticker parks when there is no zoom).
 - **Hooks answer fast.** `input.rs` only decides swallow/pass and posts a message; anything slow goes
   in `app.rs`. Windows silently drops a low-level hook that times out.
 - **Never hold the app borrowed across a modal loop** (menu, message box): hooks and ticks keep
-  arriving. Modal UI goes through `app::Action` in `main.rs`.
-- **Only swallow input while it's ours.** Keys like F, Z or Esc are intercepted only during a zoom
+  arriving. The settings window never touches the app: it keeps a copy of the config to draw and
+  posts each change as `WM_Z_SETTING`; `main.rs` applies it and calls `settings::refresh`.
+- **Only swallow input while it's ours.** Keys like E, Z or Esc are intercepted only during a zoom
   session, so the shortcut doesn't break other apps' Ctrl+Shift+F or Ctrl+Shift+Z.
-- **Defaults behave like boomer; improvements are opt-in** from the tray menu.
+- **Defaults behave like boomer; improvements are opt-in** from the settings window.
 - Docs in English; code comments in Spanish; interface text in English, literal.
 - **Rust disk space.** `--release` only to publish or check the binary size. When done testing a task
   that compiled, `cargo clean` before the push that publishes it.

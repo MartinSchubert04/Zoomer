@@ -1,17 +1,17 @@
 // El estado de Zoomer y lo que pasa en cada tick: la sesion de zoom (empieza con el atajo + rueda,
-// termina al soltar el atajo), la inercia, la linterna, el modo congelar, el menu de la bandeja y
-// las actualizaciones.
+// termina al soltar el atajo), la inercia, la linterna, el modo congelar, los comandos de la ventana
+// de ajustes y del menu de la bandeja, y las actualizaciones.
 //
 // Vive en el hilo principal. Nunca se queda prestado mientras corre un bucle modal (menu, cuadros
 // de mensaje): los hooks y los ticks siguen llegando en ese momento.
 
-use crate::config::{self, Combo, Config, Speed, FLASHLIGHT_SIZES, MAX_ZOOMS};
+use crate::config::{self, Combo, Config, Key, Speed, FLASHLIGHT_DARKNESS, FLASHLIGHT_SIZES, MAX_ZOOMS};
 use crate::input::{self, combo_held, Cmd, SHARED};
 use crate::mag::Mag;
 use crate::overlay::{Freeze, IRect, Shade};
 use crate::update::{self, Staged};
 use crate::view::{ease_out, next_scale, Rect, View};
-use crate::{autostart, ticker, tray};
+use crate::{autostart, settings, ticker, tray};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -35,11 +35,27 @@ const FLASH_FADE: f64 = 6.0;
 /// Margen de "Follow cursor at edges", en pixeles de pantalla.
 const FOLLOW_MARGIN: f64 = 24.0;
 
-/// Lo que el menu pide hacer fuera del prestamo del estado (bucles modales).
-pub enum Action {
-    None,
-    Message(String, String),
-}
+// Comandos de la ventana de ajustes y del menu de la bandeja.
+pub const ID_SETTINGS: u32 = 1;
+pub const ID_PAUSE: u32 = 2;
+pub const ID_COMBO: u32 = 100; // + bits de Combo (1..=15)
+pub const ID_SPEED: u32 = 20; // + indice de Speed::ALL
+pub const ID_MAX: u32 = 30; // + indice de MAX_ZOOMS
+pub const ID_FLASH: u32 = 40; // + indice de FLASHLIGHT_SIZES
+pub const ID_DARK: u32 = 45; // + indice de FLASHLIGHT_DARKNESS
+pub const ID_EVEN: u32 = 50;
+pub const ID_SMOOTH: u32 = 51;
+pub const ID_GLIDE: u32 = 52;
+pub const ID_ANIMATE: u32 = 53;
+pub const ID_FOLLOW: u32 = 54;
+pub const ID_PIN: u32 = 55;
+pub const ID_FREEZE: u32 = 56;
+pub const ID_AUTOSTART: u32 = 60;
+pub const ID_AUTOUPDATE: u32 = 61;
+pub const ID_CHECK: u32 = 62;
+pub const ID_EXIT: u32 = 99;
+/// + 256 * accion (KEY_* de config) + codigo de tecla.
+pub const ID_KEY: u32 = 1000;
 
 pub struct App {
     hwnd: HWND,
@@ -140,6 +156,7 @@ impl App {
         SHARED.with(|s| {
             let mut s = s.borrow_mut();
             s.combo = self.cfg.combo;
+            s.keys = self.cfg.keys;
             s.pin_key = self.cfg.pin_key;
             s.paused = self.paused;
         });
@@ -368,7 +385,7 @@ impl App {
         ticker::set_active(self.session || self.ending.is_some() || self.flash_alpha > 0.0);
     }
 
-    // ---- Menu de la bandeja ----
+    // ---- Ajustes y menu de la bandeja ----
 
     pub fn set_paused(&mut self, on: bool) {
         self.paused = on;
@@ -377,72 +394,70 @@ impl App {
         tray::set_tip(self.hwnd, &tip);
     }
 
-    pub fn command(&mut self, id: u32) -> Action {
+    pub fn command(&mut self, id: u32) {
         let c = &mut self.cfg;
         let idx = |base: u32, len: usize| (id >= base && id < base + len as u32).then(|| (id - base) as usize);
-        if let Some(i) = idx(tray::ID_COMBO, Combo::ALL.len()) {
-            c.combo = Combo::ALL[i];
-        } else if let Some(i) = idx(tray::ID_SPEED, Speed::ALL.len()) {
+        if let Some(bits) = idx(ID_COMBO + 1, 15) {
+            c.combo = Combo(bits as u8 + 1);
+        } else if let Some(i) = idx(ID_SPEED, Speed::ALL.len()) {
             c.speed = Speed::ALL[i];
-        } else if let Some(i) = idx(tray::ID_MAX, MAX_ZOOMS.len()) {
+        } else if let Some(i) = idx(ID_MAX, MAX_ZOOMS.len()) {
             c.max_zoom = MAX_ZOOMS[i];
-        } else if let Some(i) = idx(tray::ID_FLASH, FLASHLIGHT_SIZES.len()) {
+        } else if let Some(i) = idx(ID_FLASH, FLASHLIGHT_SIZES.len()) {
             c.flashlight_radius = FLASHLIGHT_SIZES[i].0;
             self.flash_radius = c.flashlight_radius as f64;
+        } else if let Some(i) = idx(ID_KEY, 4 * 256) {
+            if Key::allowed((i % 256) as u16) {
+                c.set_key(i / 256, Key((i % 256) as u16));
+            }
+        } else if let Some(i) = idx(ID_DARK, FLASHLIGHT_DARKNESS.len()) {
+            c.flashlight_darkness = FLASHLIGHT_DARKNESS[i].0;
         } else {
             match id {
-                tray::ID_PAUSE => {
+                ID_PAUSE => {
                     let on = !self.paused;
                     self.set_paused(on);
-                    return Action::None;
+                    return;
                 }
-                tray::ID_EVEN => c.even_zoom = !c.even_zoom,
-                tray::ID_SMOOTH => c.smooth = !c.smooth,
-                tray::ID_GLIDE => c.glide = !c.glide,
-                tray::ID_ANIMATE => c.animate_out = !c.animate_out,
-                tray::ID_FOLLOW => c.follow_edges = !c.follow_edges,
-                tray::ID_PIN => c.pin_key = !c.pin_key,
-                tray::ID_FREEZE => c.freeze = !c.freeze,
-                tray::ID_AUTOSTART => {
+                ID_EVEN => c.even_zoom = !c.even_zoom,
+                ID_SMOOTH => c.smooth = !c.smooth,
+                ID_GLIDE => c.glide = !c.glide,
+                ID_ANIMATE => c.animate_out = !c.animate_out,
+                ID_FOLLOW => c.follow_edges = !c.follow_edges,
+                ID_PIN => c.pin_key = !c.pin_key,
+                ID_FREEZE => c.freeze = !c.freeze,
+                ID_AUTOSTART => {
                     c.start_with_windows = !c.start_with_windows;
                     autostart::set(c.start_with_windows);
                 }
-                tray::ID_AUTOUPDATE => c.auto_update = !c.auto_update,
-                tray::ID_CHECK => {
+                ID_AUTOUPDATE => c.auto_update = !c.auto_update,
+                ID_CHECK => {
                     if let Some(tx) = &self.update_tx {
                         let _ = tx.send(());
                     }
-                    return Action::None;
+                    return;
                 }
-                tray::ID_CONFIG => {
-                    self.save_config();
-                    tray::open_file(&config::path());
-                    return Action::None;
-                }
-                tray::ID_HELP => {
-                    return Action::Message("Zoomer controls".into(), tray::controls_text(&self.cfg));
-                }
-                tray::ID_EXIT => {
+                ID_EXIT => {
                     unsafe { PostQuitMessage(0) };
-                    return Action::None;
+                    return;
                 }
-                _ => return Action::None,
+                _ => return,
             }
         }
         self.save_config();
-        Action::None
     }
 
     // ---- Actualizaciones ----
 
     pub fn on_update(&mut self, kind: usize, staged: Option<Box<Staged>>) {
         match kind {
-            update::UP_TO_DATE => tray::notify(
+            // Si la ventana de ajustes esta abierta, el resultado se ve ahi.
+            update::UP_TO_DATE if !settings::show_update_result(kind) => tray::notify(
                 self.hwnd,
                 "Zoomer is up to date",
                 &format!("You have the latest version, {}.", update::CURRENT),
             ),
-            update::FAILED => tray::notify(
+            update::FAILED if !settings::show_update_result(kind) => tray::notify(
                 self.hwnd,
                 "Could not check for updates",
                 "Details are in zoomer.log, in %APPDATA%\\Zoomer.",

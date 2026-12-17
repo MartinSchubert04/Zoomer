@@ -9,9 +9,9 @@
 // - la rueda con el atajo apretado (si no, el navegador tambien haria zoom);
 // - el clic izquierdo con el atajo apretado mientras hay zoom, y su soltar; el movimiento durante el
 //   arrastre tambien, asi el cursor real queda quieto y solo se mueve la vista;
-// - F, Z, + y - con el atajo apretado mientras hay zoom, y Esc (sin el atajo) si el zoom esta fijado.
+// - E, Z, + y - con el atajo apretado mientras hay zoom, y Esc (sin el atajo) si el zoom esta fijado.
 
-use crate::config::Combo;
+use crate::config::{Combo, Key, KEY_BIGGER, KEY_FLASHLIGHT, KEY_PIN, KEY_SMALLER};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -41,9 +41,11 @@ impl Cmd {
 pub struct Shared {
     pub hwnd: isize,
     pub combo: Combo,
+    /// Teclas de las acciones (indices KEY_* de config).
+    pub keys: [Key; 4],
     pub paused: bool,
     pub pin_key: bool,
-    /// Hay una sesion de zoom (las teclas F, Z, Esc... se interceptan).
+    /// Hay una sesion de zoom (las teclas E, Z, Esc... se interceptan).
     pub session: bool,
     pub pinned: bool,
     pub dragging: bool,
@@ -63,7 +65,8 @@ pub struct Shared {
 thread_local! {
     pub static SHARED: RefCell<Shared> = RefCell::new(Shared {
         hwnd: 0,
-        combo: Combo::CtrlShiftAlt,
+        combo: Combo::DEFAULT,
+        keys: [Key(0); 4],
         paused: false,
         pin_key: false,
         session: false,
@@ -83,26 +86,26 @@ fn down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 }
 }
 
+const SIDES: [(u8, VIRTUAL_KEY, VIRTUAL_KEY, VIRTUAL_KEY); 4] = [
+    (Combo::CTRL, VK_CONTROL, VK_LCONTROL, VK_RCONTROL),
+    (Combo::SHIFT, VK_SHIFT, VK_LSHIFT, VK_RSHIFT),
+    (Combo::ALT, VK_MENU, VK_LMENU, VK_RMENU),
+    (Combo::WIN, VK_LWIN, VK_LWIN, VK_RWIN),
+];
+
+/// Los modificadores apretados ahora mismo, como Combo (lo usa tambien el grabador de atajos).
+pub fn mods_down() -> Combo {
+    Combo(SIDES.iter().filter(|s| down(s.1) || down(s.2) || down(s.3)).fold(0, |m, s| m | s.0))
+}
+
 /// Todas las teclas del atajo estan apretadas (cualquiera de los dos lados).
 pub fn combo_held(c: Combo) -> bool {
-    let ctrl = down(VK_CONTROL);
-    ctrl && match c {
-        Combo::CtrlShiftAlt => down(VK_SHIFT) && down(VK_MENU),
-        Combo::CtrlShift => down(VK_SHIFT),
-        Combo::CtrlAlt => down(VK_MENU),
-        Combo::CtrlWin => down(VK_LWIN) || down(VK_RWIN),
-    }
+    mods_down().0 & c.0 == c.0
 }
 
 /// Si `vk` es una tecla del atajo, la otra del mismo tipo (para saber si soltar `vk` lo suelta).
 fn combo_partner(c: Combo, vk: VIRTUAL_KEY) -> Option<VIRTUAL_KEY> {
-    let pairs: &[(VIRTUAL_KEY, VIRTUAL_KEY)] = match c {
-        Combo::CtrlShiftAlt => &[(VK_LCONTROL, VK_RCONTROL), (VK_LSHIFT, VK_RSHIFT), (VK_LMENU, VK_RMENU)],
-        Combo::CtrlShift => &[(VK_LCONTROL, VK_RCONTROL), (VK_LSHIFT, VK_RSHIFT)],
-        Combo::CtrlAlt => &[(VK_LCONTROL, VK_RCONTROL), (VK_LMENU, VK_RMENU)],
-        Combo::CtrlWin => &[(VK_LCONTROL, VK_RCONTROL), (VK_LWIN, VK_RWIN)],
-    };
-    pairs.iter().find_map(|&(a, b)| {
+    SIDES.iter().filter(|s| c.has(s.0)).find_map(|&(_, _, a, b)| {
         if vk == a {
             Some(b)
         } else if vk == b {
@@ -180,15 +183,22 @@ fn on_key(s: &mut Shared, kb: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
     let held = combo_held(s.combo);
-    let k = VIRTUAL_KEY(vk as u16);
-    let cmd = match k {
+    let is = |i: usize| s.keys[i].matches(vk as u16);
+    let cmd = if VIRTUAL_KEY(vk as u16) == VK_ESCAPE {
         // Sin el atajo: Ctrl+Shift+Esc es el Administrador de tareas y no se toca.
-        VK_ESCAPE if s.pinned && !held => Some(Cmd::End),
-        VK_F if held => Some(Cmd::Flashlight),
-        VK_Z if held && s.pin_key => Some(Cmd::Pin),
-        VK_OEM_PLUS | VK_ADD if held => Some(Cmd::Bigger),
-        VK_OEM_MINUS | VK_SUBTRACT if held => Some(Cmd::Smaller),
-        _ => None,
+        (s.pinned && !held).then_some(Cmd::End)
+    } else if !held {
+        None
+    } else if is(KEY_FLASHLIGHT) {
+        Some(Cmd::Flashlight)
+    } else if is(KEY_PIN) && s.pin_key {
+        Some(Cmd::Pin)
+    } else if is(KEY_BIGGER) {
+        Some(Cmd::Bigger)
+    } else if is(KEY_SMALLER) {
+        Some(Cmd::Smaller)
+    } else {
+        None
     };
     let Some(cmd) = cmd else { return false };
     // Mantener la tecla repite: los interruptores no, el tamano de la linterna si.
